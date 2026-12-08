@@ -10,7 +10,10 @@ kg is a small Emacs-style terminal editor written in C23. Read `README.md` first
 
 ## Build and test
 - Build: `make` or `make CC="ccache cc"`
-- Run tests: `make check` (e.g. `make check 2>&1 | grep -E "^(FAIL|ERROR|XPASS)|# (FAIL|ERROR|TOTAL|PASS|SKIP|XFAIL|XPASS)" | head -30; echo "CHECK EXIT=${PIPESTATUS[0]}"`). Also run `make complexity-check` before and after larger chunks of work.
+- Run tests: `make check` (e.g. `make check 2>&1 \`
+  ` | grep -E "^(FAIL|ERROR|XPASS)|# (FAIL|ERROR|TOTAL|PASS|SKIP|XFAIL|XPASS)" \`
+  ` | head -30; echo "CHECK EXIT=${PIPESTATUS[0]}"`). Also 
+  run `make complexity-check` before and after larger chunks of work.
 - `make complexity-check` and `make pmccabe-check` are ratchets set at the
   measured actual with no slack: raising a ceiling is an explicit decision,
   and both a raise and a lower carry their rationale and their measured
@@ -293,7 +296,8 @@ kg is a small Emacs-style terminal editor written in C23. Read `README.md` first
 
 ## Editing expectations
 - Keep changes small and local; this codebase values minimalism.
-- Match existing C style: C23, tabs, short helper functions, Linux-kernel-like brace/layout conventions.
+- Match existing C style: C23, tabs, short helper functions, Linux-kernel-like
+   brace/layout conventions.
 - Avoid new dependencies unless explicitly requested.
 - A new module gets its own header. `src/def.h` is the core: the key
   enum, `erow`, the buffer/window/session structs and the globals every
@@ -308,7 +312,8 @@ kg is a small Emacs-style terminal editor written in C23. Read `README.md` first
   `make check`. Do not add a module's declarations to `def.h` -- that is
   how `def.h` got to 1279 lines, and the per-file scc cap is 520.
 - When behavior changes, add or update a focused test under `test/`.
-- Prefer the existing C harness for pure logic and `test/pty/*.yaml` for interactive editor behavior.
+- Prefer the existing C harness for pure logic and `test/pty/*.yaml` for 
+  interactive editor behavior.
 - If you change user-visible behavior or keybindings, update `README.md`
   and/or `doc/kg.1`; also update the built-in help table in `src/help.c`
   when a keybinding changes.  `make docs-check` (part of `make check`,
@@ -355,17 +360,22 @@ kg is a small Emacs-style terminal editor written in C23. Read `README.md` first
 
 ## Useful context
 - `doc/TODO.md` tracks planned editor features and known technical debt.
-- Tests are simple native binaries; prefer extending that harness before inventing new infrastructure.
+- Tests are simple native binaries; prefer extending that harness before 
+  inventing new infrastructure.
 - Some native tests link editor stubs rather than the full editor. If the
   behavior depends on real cursor movement, terminal input, windows, or
   saved-file output, use a PTY case instead of a C unit test.
 - PTY acceptance cases operate on saved-file outcomes. They support either:
   - `expected_saved`: compare kg output to an explicit saved-file result
-  - `expected_saved_any`: compare kg output to any one of several acceptable saved-file results
+  - `expected_saved_any`: compare kg output to any one of several acceptable 
+     saved-file results
   - `oracle: emacs`: compare kg against `emacs -q -nw`
-- Always set `filename` deliberately in PTY cases; editor mode and syntax behavior depend on the extension.
-- PTY cases can choose `backend: pexpect` or `backend: tmux`; use `oracle_backend` when the Emacs oracle needs a different driver than kg.
-- `startup_delay` and `key_delay` exist for timing-sensitive interactive cases; keep them explicit and case-local.
+- Always set `filename` deliberately in PTY cases; editor mode and syntax behavior 
+  depend on the extension.
+- PTY cases can choose `backend: pexpect` or `backend: tmux`; use `oracle_backend` 
+  when the Emacs oracle needs a different driver than kg.
+- `startup_delay` and `key_delay` exist for timing-sensitive interactive cases; 
+  keep them explicit and case-local.
 - kg's runs no longer sleep `startup_delay`: the harness polls until kg has
   painted its first frame and gone quiet, so a plain build waits ~3 ms and
   the same binary under valgrind waits ~0.33 s. `startup_delay` is the sleep
@@ -470,8 +480,10 @@ kg is a small Emacs-style terminal editor written in C23. Read `README.md` first
   runs in `.ci/ci-16` and skips everywhere else. A list
   (`requires_feature: [dap, -lsp]`) needs ALL of its entries, which is
   how a case pins one configuration of two interacting subsystems.
-- tmux-backed cases can assert visible screen content with `expected_screen_contains` and `expected_screen_not_contains`.
-- Known discrepancies can be checked in as `xfail: true`; `XPASS` fails `make check` so expectations get cleaned up once behavior changes.
+- tmux-backed cases can assert visible screen content with
+   `expected_screen_contains` and `expected_screen_not_contains`.
+- Known discrepancies can be checked in as `xfail: true`; `XPASS` fails
+  `make check` so expectations get cleaned up once behavior changes.
 - Key tokens in PTY YAML are literal unless named. Use `SPC` for an
   actual space key, `RET` for Enter, `M-RET` for Meta-Enter (sent as
   one ESC+CR token so the pair lands inside kg's escape window),
@@ -535,7 +547,8 @@ kg is a small Emacs-style terminal editor written in C23. Read `README.md` first
   Phase 11 docs sweep found it still saying it.
 - `WITH_LISP=1` is the default build; `make WITH_LISP=0` must reproduce the
   pre-Lisp editor, with one deliberate exception: M-q wraps at 70, Emacs'
-  `fill-column` default, in every build (`src/word.c`'s fallback). CI stage `.ci/ci-08-with-lisp-0.sh` enforces the disabled
+  `fill-column` default, in every build (`src/word.c`'s fallback). CI stage 
+  `.ci/ci-08-with-lisp-0.sh` enforces the disabled
   configuration; keep both configurations green.
 - Lisp is trusted code: init files and packages run with full editor
   privileges, bounded by a step budget and C-g cancellation. Do not present

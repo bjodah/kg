@@ -159,7 +159,8 @@ int gui_config_parse_line(
 	return rc;
 }
 
-void gui_config_path(char *out, size_t size)
+/* The POSIX spellings: $XDG_CONFIG_HOME, else $HOME/.config. */
+static void xdg_config_path(char *out, size_t size)
 {
 	const char *xdg = getenv("XDG_CONFIG_HOME");
 	const char *home = getenv("HOME");
@@ -170,6 +171,21 @@ void gui_config_path(char *out, size_t size)
 	} else if (home && home[0]) {
 		snprintf(out, size, "%s/.config/kg/gui.conf", home);
 	}
+}
+
+void gui_config_path(char *out, size_t size)
+{
+#ifdef _WIN32
+	/* %APPDATA%\kg\gui.conf, or the POSIX spellings when there is no
+	 * %APPDATA%. */
+	const char *appdata = getenv("APPDATA");
+
+	if (appdata && appdata[0]) {
+		snprintf(out, size, "%s\\kg\\gui.conf", appdata);
+		return;
+	}
+#endif
+	xdg_config_path(out, size);
 }
 
 int gui_config_load(

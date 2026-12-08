@@ -4,6 +4,8 @@
 #include <limits.h>
 #include <stddef.h>
 
+#include "platform.h"
+
 /* Cross-referencing commands: "where is this defined", and -- from Stage 6
  * of doc/plans/2026-08-08-lsp.md -- "where is it used".
  *

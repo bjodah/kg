@@ -11,6 +11,11 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__FreeBSD__)
+#include <sys/sysctl.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 extern char **environ;
 
@@ -23,19 +28,41 @@ static void dirname_of(char *path)
 	}
 }
 
+/* This executable's absolute path, or -1.  Each system spells it its own
+ * way; there is no /proc/self/exe on FreeBSD (unless linprocfs is mounted)
+ * or macOS. */
+static int self_exe_path(char *path, size_t size)
+{
+#if defined(__FreeBSD__)
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1 };
+	size_t len = size;
+
+	return sysctl(mib, 4, path, &len, NULL, 0) == 0 && len > 1 ? 0 : -1;
+#elif defined(__APPLE__)
+	uint32_t len = (uint32_t)size;
+
+	return _NSGetExecutablePath(path, &len) == 0 ? 0 : -1;
+#else
+	ssize_t n = readlink("/proc/self/exe", path, size - 1);
+
+	if (n <= 0) {
+		return -1;
+	}
+	path[n] = '\0';
+	return 0;
+#endif
+}
+
 void gui_child_find_kg(char *out, size_t size)
 {
 	const char *env = getenv("KG_GUI_KG");
 	char self[4096];
-	ssize_t n;
 
 	if (env && env[0]) {
 		snprintf(out, size, "%s", env);
 		return;
 	}
-	n = readlink("/proc/self/exe", self, sizeof(self) - 4);
-	if (n > 0) {
-		self[n] = '\0';
+	if (self_exe_path(self, sizeof(self)) == 0) {
 		dirname_of(self);
 		snprintf(out, size, "%s/kg", self);
 		if (access(out, X_OK) == 0) {

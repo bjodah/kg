@@ -318,7 +318,24 @@ git submodule update --init --recursive
 Use `-Configuration Debug` for a debug build or `-WithoutLisp` for the
 smaller non-Lisp build.  The Windows port uses the native console and process
 APIs; shell and compilation commands are run by `cmd.exe`, so Unix shell
-commands from the examples above are not portable unchanged.
+commands from the examples above are not portable unchanged.  The Windows
+build has no LSP client, debugger or tree-sitter (`kg -V` says `-lsp -dap
+-tree-sitter`): they need fork-based process plumbing and `dlopen`.
+
+`-Gui` also builds `kg-gui.exe` beside `kg.exe` (plain Win32 and GDI
+ClearType; no extra SDK or library), `-Test` drives the result over pipes and
+through a real window (`utils/win_frontend_smoke.py`, needs `python`), and
+`-Package` makes `build\windows\kg-VERSION-windows-x64.zip` with both
+executables, the optional Lisp packages and a `README-windows.txt`:
+
+```powershell
+.\build-windows.ps1 -Gui -Test
+.\build-windows.ps1 -Package
+```
+
+`kg-gui.exe` finds `kg.exe` beside itself (`KG_GUI_KG` overrides).  It is
+per-monitor DPI aware, AltGr types its characters rather than acting as Meta,
+and a kg that dies leaves a dialog offering to restart it.
 
 Override the prefix or use DESTDIR for staged installs:
 
@@ -454,12 +471,13 @@ prints `+enchant` or `-enchant` to say which this binary is. See
 ## GUI (optional, off by default)
 
 `kg-gui` runs the same editor in a native window: GTK4 on Linux and
-FreeBSD (Win32 and Cocoa are planned).  It is a separate binary that starts
+FreeBSD, plain Win32 on Windows (Cocoa is planned).  It is a separate binary that starts
 `kg -G` on pipes and draws what kg sends, so every key binding, the Lisp
 init file and every mode work as in a terminal, and a crash on either side
 cannot corrupt the other.  The system clipboard follows the kill ring (OSC
 52 in both directions), the window title follows the buffer, and the
 mouse works.  Font and colours are set in `~/.config/kg/gui.conf`
+(`%APPDATA%\kg\gui.conf` on Windows, where the default font is Consolas)
 (`font = Monospace`, `font_size = 12`, `foreground`, `background`,
 `cursor` and `color0`..`color15` as `#rrggbb`); see kg-gui(1).
 

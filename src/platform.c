@@ -20,6 +20,28 @@ int kg_strnlen(const char *text, size_t maxlen)
 	}
 	return (int)(end - text);
 }
+#undef signal
+/* The CRT's signal() takes only the handful of signals Windows has, and
+ * answers any other number -- SIGPIPE, which POSIX code ignores around a
+ * write to a child -- by ending the process (status 0xC0000409) rather than
+ * by failing.  What it has no signal for cannot arrive, so ignoring or
+ * restoring it is a no-op. */
+void (*kg_signal(int sig, void (*handler)(int)))(int)
+{
+	switch (sig) {
+	case SIGINT:
+	case SIGTERM:
+	case SIGABRT:
+	case SIGFPE:
+	case SIGILL:
+	case SIGSEGV:
+	case SIGBREAK:
+		return signal(sig, handler);
+	default:
+		return SIG_DFL;
+	}
+}
+
 void kg_platform_init(void)
 {
 	const char *home = getenv("HOME");
@@ -191,12 +213,19 @@ int kg_poll(struct pollfd *fds, unsigned long count, int timeout_ms)
 		unsigned long i;
 
 		for (i = 0; i < count; i++) {
-			HANDLE handle = kg_fd_handle(fds[i].fd);
+			HANDLE handle;
 			DWORD type;
 			DWORD available = 0;
 
 			fds[i].revents = 0;
-			if (fds[i].fd < 0 || handle == INVALID_HANDLE_VALUE) {
+			/* poll() skips a negative descriptor; the CRT would
+			 * treat asking for its handle as a fatal invalid
+			 * parameter. */
+			if (fds[i].fd < 0) {
+				continue;
+			}
+			handle = kg_fd_handle(fds[i].fd);
+			if (handle == INVALID_HANDLE_VALUE) {
 				continue;
 			}
 			type = GetFileType(handle);

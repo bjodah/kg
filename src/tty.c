@@ -1230,21 +1230,23 @@ enum kg_idle_wake kg_idle_wait(
 	return KG_IDLE_FD;
 }
 
-#ifndef _WIN32
-/* CLOCK_MONOTONIC in milliseconds, for the tick deadline below.  Monotonic
+/* A monotonic clock in milliseconds, for the tick deadline below.  Monotonic
  * and not the wall clock, for the reason src/lsp_client.c gives about its
  * own deadlines: a clock that can be stepped is one an NTP correction can
  * move the next tick a day into the future. */
 static long long idle_now_ms(void)
 {
+#ifdef _WIN32
+	return (long long)GetTickCount64();
+#else
 	struct timespec ts;
 
 	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
 		return 0;
 	}
 	return (long long)ts.tv_sec * 1000 + (long long)(ts.tv_nsec / 1000000);
-}
 #endif
+}
 
 /* Everything the editor does between keystrokes, once per tick.  This is
  * the block that used to hang off the 100 ms read timeout, and it still
@@ -1281,18 +1283,8 @@ static void idle_tick_work(void)
  * however often a chatty subsystem wakes the editor in between -- a wait
  * a descriptor ended early leaves the deadline where it was, so the tick
  * still lands when it would have landed. */
-static enum kg_idle_wake idle_wait(int fd)
+static enum kg_idle_wake idle_wait_polled(int fd)
 {
-#ifdef _WIN32
-	/* A console handle is not something kg_poll() speaks to, so this
-	 * platform keeps the wait it always had: the read below blocks with
-	 * the console's own timeout, and a read that comes back empty is its
-	 * tick.  kg_idle_wait() is still here and still works -- on the
-	 * descriptors asynchronous subsystems hand over -- it is just not what
-	 * paces the loop here. */
-	(void)fd;
-	return KG_IDLE_KEY;
-#else
 	static long long next_tick;
 	int fds[KG_ASYNC_WAIT_FDS_MAX];
 	enum kg_idle_wake wake;
@@ -1316,7 +1308,22 @@ static enum kg_idle_wake idle_wait(int fd)
 	}
 	next_tick = now + KG_IDLE_TICK_MS;
 	return KG_IDLE_TICK;
+}
+
+static enum kg_idle_wake idle_wait(int fd)
+{
+#ifdef _WIN32
+	/* A console handle is not something kg_poll() speaks to, so a console
+	 * keeps the wait it always had: the read below blocks with the
+	 * console's own timeout, and a read that comes back empty is its
+	 * tick.  Under kg -G stdin is a pipe, which kg_poll() does speak
+	 * to, and the loop above paces it as it does on POSIX. */
+	if (!kg_frontend_active()) {
+		(void)fd;
+		return KG_IDLE_KEY;
+	}
 #endif
+	return idle_wait_polled(fd);
 }
 
 /* Whether a byte is already queued for this reader, in which case there is

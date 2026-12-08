@@ -2,9 +2,9 @@
 #define KG_DAP_TRANSPORT_H
 
 #include "framed_io.h"
+#include "platform.h" /* pid_t */
 
 #include <stddef.h>
-#include <sys/types.h> /* pid_t */
 
 /* The wire under the DAP client: one debug adapter, reached either as a
  * child speaking the base protocol on its own stdin/stdout or as a TCP

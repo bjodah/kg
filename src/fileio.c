@@ -44,6 +44,11 @@ static void file_identity_from_stat(
 	id->inode = (uint64_t)st->st_ino;
 	id->size = (uint64_t)st->st_size;
 #ifdef _WIN32
+	/* The CRT's stat() and fstat() do not agree on the device of the same
+	 * file, and neither has an inode: a buffer would read "(changed)" the
+	 * moment it was loaded.  Size and times are what identify it here. */
+	id->device = 0;
+	id->inode = 0;
 	id->mtime_sec = (int64_t)st->st_mtime;
 	id->ctime_sec = (int64_t)st->st_ctime;
 	id->mtime_nsec = 0;

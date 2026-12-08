@@ -57,3 +57,4 @@ repomix-output.*
 .repomixignore
 timeout-*
 *.log
+agent

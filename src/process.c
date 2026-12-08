@@ -132,7 +132,8 @@ static int spawn_process(
 	startup.hStdError = req->stderr_to_output ? output_write : null_handle;
 	startup.dwFlags = STARTF_USESTDHANDLES;
 	if (!CreateProcessA(req->argv ? NULL : "C:\\Windows\\System32\\cmd.exe",
-		command_line, NULL, NULL, TRUE, CREATE_NEW_PROCESS_GROUP, NULL,
+		command_line, NULL, NULL, TRUE,
+		CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW, NULL,
 		req->directory, &startup, &process)) {
 		errno = EIO;
 		goto done;

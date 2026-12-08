@@ -10,6 +10,7 @@
 #else
 #include <fcntl.h>
 #include <io.h>
+#include <limits.h>
 #include <stdlib.h>
 
 #include "platform.h"
@@ -27,8 +28,7 @@ void kg_frontend_enable(void)
 	 * kg-gui is, whatever it was started from. */
 #ifdef _WIN32
 	/* Without binary mode the CRT's _read() takes 0x1A (C-z) for EOF and
-	 * rewrites \r\n.  UNVERIFIED: no Windows toolchain where this was
-	 * written. */
+	 * rewrites \r\n. */
 	(void)_setmode(0, _O_BINARY);
 	(void)_setmode(1, _O_BINARY);
 	(void)_putenv_s("TERM", "xterm-256color");
@@ -51,6 +51,13 @@ int kg_frontend_bytes_ready(int fd, int timeout_ms)
 #ifndef _WIN32
 	if (ioctl(fd, FIONREAD, &queued) != 0) {
 		queued = 0;
+	}
+#else
+	DWORD available = 0;
+
+	if (PeekNamedPipe(
+		(HANDLE)_get_osfhandle(fd), NULL, 0, NULL, &available, NULL)) {
+		queued = available > INT_MAX ? INT_MAX : (int)available;
 	}
 #endif
 	return queued > 0 ? queued : 1;

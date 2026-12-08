@@ -6,9 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef _WIN32
-#define strncasecmp _strnicmp
-#else
+#ifndef _WIN32
 #include <strings.h>
 #include <unistd.h>
 #endif
@@ -517,6 +515,28 @@ static int footer_body_ends_unescaped_bslash(const char *body, int len)
 
 /* ---- .dir-locals.el directory search ---- */
 
+/* Replace `dir` with its parent.  Nonzero when it could not move: the
+ * path is too long, or `dir` is already a root -- "/", or where roots are
+ * not "/" a drive such as "C:/" that is its own parent. */
+static int dirlocals_up(char *dir)
+{
+	char parent[PATH_MAX + 16];
+	char up[PATH_MAX];
+
+	if (strlen(dir) + 4 > sizeof(parent)) {
+		return -1;
+	}
+	snprintf(parent, sizeof(parent), "%s/..", dir);
+	if (!realpath(parent, up)) {
+		return -1;
+	}
+	if (strcmp(up, dir) == 0) {
+		return 1;
+	}
+	memcpy(dir, up, strlen(up) + 1);
+	return 0;
+}
+
 int dirlocals_find(
     const char *visited_filename, char *result, size_t result_size)
 {
@@ -619,16 +639,8 @@ int dirlocals_find(
 			break;
 		}
 
-		{
-			char parent[PATH_MAX + 16];
-
-			if (dlen + 4 > sizeof(parent)) {
-				return -1;
-			}
-			snprintf(parent, sizeof(parent), "%s/..", dir);
-			if (!realpath(parent, dir)) {
-				return -1;
-			}
+		if (dirlocals_up(dir) != 0) {
+			return -1;
 		}
 	}
 

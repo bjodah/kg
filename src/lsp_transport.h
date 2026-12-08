@@ -3,9 +3,9 @@
 
 #include "announce.h"
 #include "framed_io.h"
+#include "platform.h" /* pid_t */
 
 #include <stddef.h>
-#include <sys/types.h> /* pid_t */
 
 /* The wire under the LSP client: one child process, with the
  * base-protocol framing of the Language Server Protocol on both

@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include <malloc.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -113,6 +114,7 @@ int kg_mkstemp(char *template_name);
 int kg_rename(const char *oldpath, const char *newpath);
 int kg_fsync(int fd);
 ssize_t kg_getline(char **line, size_t *capacity, FILE *stream);
+void (*kg_signal(int sig, void (*handler)(int)))(int);
 
 #define read kg_read
 #define write kg_write
@@ -137,10 +139,26 @@ ssize_t kg_getline(char **line, size_t *capacity, FILE *stream);
 #define rename kg_rename
 #define fsync kg_fsync
 #define getline kg_getline
+#define signal kg_signal
 
 #ifndef R_OK
 #define R_OK 4
 #endif
+#ifndef W_OK
+#define W_OK 2
+#endif
+
+/* The CRT has one write bit, for the owner; Windows has no group or other
+ * classes, so the checks in def.h that ask "is any write bit set" mean
+ * "is the read-only attribute clear". */
+#ifndef S_IWUSR
+#define S_IWUSR _S_IWRITE
+#define S_IWGRP 0
+#define S_IWOTH 0
+#endif
+
+#define strcasecmp _stricmp
+#define strncasecmp _strnicmp
 #ifndef F_OK
 #define F_OK 0
 #endif

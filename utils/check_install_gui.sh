@@ -7,7 +7,7 @@ gui=$2
 shift 2
 dest=$(mktemp -d)
 trap 'rm -rf "$dest"' EXIT
-make install-gui DESTDIR="$dest" prefix=/usr APP_ID="$app" WITH_GUI="$gui" "$@" >/dev/null
+${MAKE:-make} install-gui DESTDIR="$dest" prefix=/usr APP_ID="$app" WITH_GUI="$gui" "$@" >/dev/null
 actual=$(cd "$dest" && find . -type f | sed 's|^\./||' | sort)
 expected="usr/share/man/man1/kg-gui.1
 usr/share/applications/$app.desktop

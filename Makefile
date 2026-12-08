@@ -853,10 +853,10 @@ SCC_COMPLEXITY_PATHS ?= src gui
 # SCC_COMPLEXITY_MAX=...` pair, what pmccabe said -- in the COMMIT
 # MESSAGE.  The history lives in `git log`; this comment describes only
 # what the knobs mean today.
-SCC_COMPLEXITY_MAX ?= 12485
+SCC_COMPLEXITY_MAX ?= 12763
 SCC_FILE_COMPLEXITY_MAX ?= 399
 PMCCABE ?= pmccabe
-PMCCABE_PATHS ?= $(addprefix $(OBJDIR)/,$(SRCS)) $(wildcard $(GUIDIR)/*.c $(GUIDIR)/gtk/*.c)
+PMCCABE_PATHS ?= $(addprefix $(OBJDIR)/,$(SRCS)) $(wildcard $(GUIDIR)/*.c $(GUIDIR)/gtk/*.c $(GUIDIR)/win32/*.c)
 # Per-function backstop for `make pmccabe-check`: no function in the tree
 # may measure above this.  The worst today is draw_window_rows at 67.
 # Lower it, do not raise it -- and a move in either direction
@@ -898,7 +898,7 @@ COVERAGE_BASELINE_HOW ?= 'make coverage PTY_JOBS=8 PTY_ACCEPT_ARGS=--require-too
 COVERAGE_BASELINE_NOTE ?= 'Per-file floors: no file may cover a smaller share of its lines or functions than it does here. Measured with the recipe in "how"; PTY_JOBS does not change the result (verified: PTY_JOBS=1 and two PTY_JOBS=8 runs agreed file for file), so the lane keeps the fast setting.'
 CLANG_FORMAT ?= clang-format
 FUZZ_CC ?= clang
-FORMAT_FILES = $(wildcard $(OBJDIR)/*.[ch] $(TESTDIR)/*.[ch] $(GUIDIR)/*.[ch] $(GUIDIR)/gtk/*.[ch])
+FORMAT_FILES = $(wildcard $(OBJDIR)/*.[ch] $(TESTDIR)/*.[ch] $(GUIDIR)/*.[ch] $(GUIDIR)/gtk/*.[ch] $(GUIDIR)/win32/*.[ch])
 BEAR ?= bear
 CLANG_CC ?= clang
 COMPILE_DB_FILE ?= compile_commands.json
@@ -2311,7 +2311,7 @@ uninstall-gui:
 	done
 
 install-gui-check:
-	@sh utils/check_install_gui.sh $(APP_ID) $(WITH_GUI) $(if $(CC),CC="$(CC)")
+	@MAKE="$(MAKE)" sh utils/check_install_gui.sh $(APP_ID) $(WITH_GUI) $(if $(CC),CC="$(CC)")
 
 install: $(TARGET) $(if $(filter 1,$(WITH_GUI)),install-gui)
 	install -d $(DESTDIR)$(bindir)

@@ -54,19 +54,24 @@ The window title follows the current buffer.
 If
 .Xr kg 1
 exits other than normally the window stays up with the end of its error
-output and a choice of restarting or closing.
+output and a choice of restarting or closing (on Windows, a dialog asking
+whether to restart it).
 .Sh KEYS
 A key is sent to
 .Xr kg 1
 as the bytes an xterm would send, so exactly the terminal's chords exist.
 Alt is Meta.
 Ctrl+Shift+V pastes the clipboard as one bracketed paste.
+On Windows, a character typed with AltGr is text, not Meta, and Alt alone
+does not open the window's system menu.
 .Sh CONFIGURATION
 .Nm
 reads
 .Pa $XDG_CONFIG_HOME/kg/gui.conf
 .Pq Pa ~/.config/kg/gui.conf
-if it exists.
+if it exists
+(on Windows,
+.Pa %APPDATA%\\kg\\gui.conf ) .
 Lines are
 .Ql key = value ;
 a
@@ -76,7 +81,8 @@ An unknown key or a bad value is reported on standard error and skipped.
 .Bl -tag -width Ds
 .It Li font = Ar family
 The font family; default
-.Li Monospace .
+.Li Monospace
+(Consolas on Windows).
 .It Li font_size = Ar points
 The size in points; default 12.
 .It Li foreground | background | cursor = Ar #rrggbb

@@ -331,6 +331,10 @@ static void detach_controlling_terminal(void)
 	 * the parent can signal the group. */
 	setpgid(0, 0);
 
+	/* kg -G ignores SIGPIPE (src/frontend.c); a child is not to inherit
+	 * that, or `yes | head` would fail with EPIPE instead of ending. */
+	(void)signal(SIGPIPE, SIG_DFL);
+
 	/* And, for a caller that asked, no controlling terminal either.
 	 * setsid() would say the same thing in one call, but it is refused
 	 * to a process group leader -- which this one may already be, since

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>@APP_ID@</id>
+  <name>kg</name>
+  <summary>Small Emacs-style text editor</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>BSD-2-Clause</project_license>
+  <developer id="se.bjodah">
+    <name>Björn Ingvar Dahlgren</name>
+  </developer>
+  <url type="homepage">https://bjodah.se</url>
+  <description>
+    <p>
+      kg is a small, fast text editor with Emacs keybindings, syntax
+      highlighting, multiple buffers, split windows, incremental search
+      and multi-level undo.  This is its native graphical front end; the
+      editor itself is the same one that runs in a terminal.
+    </p>
+  </description>
+  <launchable type="desktop-id">@APP_ID@.desktop</launchable>
+  <provides>
+    <binary>kg-gui</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <releases>
+    <release version="@VERSION@" date="@DATE@" type="development"/>
+  </releases>
+</component>

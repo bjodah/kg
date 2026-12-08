@@ -1,6 +1,8 @@
 /* test_tty.c — unit tests for tty signal handling */
 
+#include "../gui/keys.h"
 #include "../src/def.h"
+#include "../src/frontend.h"
 #include "../src/keyevent.h"
 #include "test.h"
 #include <errno.h>
@@ -9,7 +11,22 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
+
+/* kg -G hands kg-gui's clipboard strings to the frontend; this suite
+ * records what it was given instead.  Strong, beating test.c's weak one. */
+static char osc_seen[64];
+static size_t osc_seen_len;
+static int osc_seen_count;
+void kg_frontend_osc_in(const char *payload, size_t len)
+{
+	osc_seen_count++;
+	osc_seen_len = len;
+	snprintf(osc_seen, sizeof(osc_seen), "%.*s", (int)(len < 63 ? len : 63),
+	    payload);
+}
 
 /* Stubs for tty.c dependencies */
 void win_reflow(void) { }
@@ -556,7 +573,7 @@ static void check_invalid_then_key(
 
 static void test_invalid_escape_sequences_are_bounded(void)
 {
-	static const char capped[] = "\x1b[00000000000000x";
+	static const char capped[] = "\x1b[0000000000000000000000x";
 	static const char *const invalid[] = {
 		"\x1b[15;0~", /* explicit modifier values are 2..8 */
 		"\x1b[15;1~",
@@ -589,11 +606,11 @@ static void test_invalid_escape_sequences_are_bounded(void)
 	check_invalid_then_key("colon subparameter", "\x1b[1:2Ax", 7, 'x');
 	check_invalid_then_key("private parameter", "\x1b[?1Ax", 6, 'x');
 	check_invalid_then_key("intermediate byte", "\x1b[1 Ax", 6, 'x');
-	check_invalid_then_key("excess parameter", "\x1b[1;2;3Ax", 9, 'x');
+	check_invalid_then_key("excess parameter", "\x1b[1;2;3;4Ax", 11, 'x');
 	check_invalid_then_key(
 	    "numeric overflow", "\x1b[42949672960~x", 15, 'x');
-	/* ESC + '[' + fourteen zeroes exactly fills the fixed 16-byte cap;
-	 * the collector must not probe and consume byte 17. */
+	/* ESC + '[' + twenty-two zeroes exactly fills the fixed 24-byte cap;
+	 * the collector must not probe and consume byte 25. */
 	check_invalid_then_key(
 	    "fixed sequence cap", capped, sizeof(capped) - 1, 'x');
 }
@@ -673,6 +690,281 @@ static void test_incomplete_escape_keeps_later_input(void)
 	close(fds[1]);
 }
 
+/* ---- kg -G: gui/keys.c against the real decoder, and the frontend's own
+ * escape handling.  These run last: kg_frontend_enable() is one-way. ---- */
+
+static const struct {
+	enum gui_named named;
+	int32_t base;
+} named_bases[] = {
+	{ GUI_KEY_UP, KEY_BASE_UP },
+	{ GUI_KEY_DOWN, KEY_BASE_DOWN },
+	{ GUI_KEY_LEFT, KEY_BASE_LEFT },
+	{ GUI_KEY_RIGHT, KEY_BASE_RIGHT },
+	{ GUI_KEY_HOME, KEY_BASE_HOME },
+	{ GUI_KEY_END, KEY_BASE_END },
+	{ GUI_KEY_PAGE_UP, KEY_BASE_PRIOR },
+	{ GUI_KEY_PAGE_DOWN, KEY_BASE_NEXT },
+	{ GUI_KEY_INSERT, KEY_BASE_INSERT },
+	{ GUI_KEY_DELETE, KEY_BASE_DELETE },
+};
+
+static uint8_t expected_mods(unsigned mods)
+{
+	return (uint8_t)(((mods & GUI_MOD_SHIFT) ? KEY_MOD_SHIFT : 0)
+	    | ((mods & GUI_MOD_CTRL) ? KEY_MOD_CTRL : 0)
+	    | ((mods & GUI_MOD_ALT) ? KEY_MOD_META : 0));
+}
+
+static void check_gui_key(struct gui_key key, int32_t base, uint8_t mods)
+{
+	char bytes[GUI_KEY_BYTES_MAX];
+	size_t n = gui_key_encode(&key, bytes);
+	struct key_event got;
+
+	CHECKF(n > 0, "named %d unicode %u mods %u encodes to nothing",
+	    key.named, key.unicode, key.mods);
+	if (n == 0) {
+		return;
+	}
+	got = decode_escape(bytes, n);
+	CHECKF(KEY_IS(got, base, mods),
+	    "named %d unicode %u mods %u: got base %d mods %d, want %d/%d",
+	    key.named, key.unicode, key.mods, got.base, got.mods, base, mods);
+}
+
+static void test_gui_keys_round_trip_every_named_key(void)
+{
+	size_t i;
+	unsigned mods;
+
+	for (i = 0; i < sizeof(named_bases) / sizeof(*named_bases); i++) {
+		for (mods = 0; mods < 8; mods++) {
+			check_gui_key(
+			    (struct gui_key) { named_bases[i].named, 0, mods },
+			    named_bases[i].base, expected_mods(mods));
+		}
+	}
+	for (i = 0; i < 12; i++) {
+		for (mods = 0; mods < 8; mods++) {
+			check_gui_key(
+			    (struct gui_key) { GUI_KEY_F1 + i, 0, mods },
+			    KEY_BASE_F1 + (int32_t)i, expected_mods(mods));
+		}
+	}
+}
+
+static void test_gui_keys_round_trip_plain_and_meta_keys(void)
+{
+	static const char meta[] = "fbdghvwqtyxuclmaerzpn%@;:^!|<>{}\\ -.?,/$";
+	size_t i;
+	char c;
+
+	check_gui_key(
+	    (struct gui_key) { GUI_KEY_RETURN, 0, 0 }, KEY_BASE_RET, 0);
+	check_gui_key((struct gui_key) { GUI_KEY_TAB, 0, 0 }, KEY_BASE_TAB, 0);
+	check_gui_key(
+	    (struct gui_key) { GUI_KEY_BACKSPACE, 0, 0 }, KEY_BASE_DEL, 0);
+	check_gui_key(
+	    (struct gui_key) { GUI_KEY_ESCAPE, 0, 0 }, KEY_BASE_ESC, 0);
+	check_gui_key((struct gui_key) { GUI_KEY_BACKSPACE, 0, GUI_MOD_ALT },
+	    KEY_BASE_DEL, KEY_MOD_META);
+	check_gui_key((struct gui_key) { GUI_KEY_RETURN, 0, GUI_MOD_ALT },
+	    KEY_BASE_RET, KEY_MOD_META);
+	check_gui_key((struct gui_key) { GUI_KEY_TAB, 0, GUI_MOD_ALT },
+	    KEY_BASE_TAB, KEY_MOD_META);
+	for (c = 'a'; c <= 'z'; c++) {
+		/* C-i and C-m are the Tab and Return bytes, named in kg. */
+		check_gui_key((struct gui_key) { GUI_KEY_NONE, (uint32_t)c,
+				  GUI_MOD_CTRL },
+		    c == 'i'	   ? KEY_BASE_TAB
+			: c == 'm' ? KEY_BASE_RET
+				   : c,
+		    c == 'i' || c == 'm' ? 0 : KEY_MOD_CTRL);
+	}
+	for (i = 0; i < sizeof(meta) - 1; i++) {
+		check_gui_key((struct gui_key) { GUI_KEY_NONE,
+				  (uint32_t)meta[i], GUI_MOD_ALT },
+		    meta[i], KEY_MOD_META);
+	}
+	for (c = '0'; c <= '9'; c++) {
+		check_gui_key(
+		    (struct gui_key) { GUI_KEY_NONE, (uint32_t)c, GUI_MOD_ALT },
+		    c, KEY_MOD_META);
+	}
+	check_gui_key((struct gui_key) { GUI_KEY_NONE, 'a', 0 }, 'a', 0);
+	/* Shift is already in the scalar: Alt+Shift+5 is ESC %. */
+	check_gui_key(
+	    (struct gui_key) { GUI_KEY_NONE, '%', GUI_MOD_ALT | GUI_MOD_SHIFT },
+	    '%', KEY_MOD_META);
+}
+
+static void test_gui_keys_refuse_what_a_terminal_cannot_send(void)
+{
+	char out[GUI_KEY_BYTES_MAX];
+	static const struct gui_key none[] = {
+		{ GUI_KEY_NONE, 'x', GUI_MOD_CTRL | GUI_MOD_SHIFT }, /* C-S-x */
+		{ GUI_KEY_NONE, ';', GUI_MOD_CTRL }, /* C-; */
+		{ GUI_KEY_NONE, '.', GUI_MOD_CTRL }, /* C-. */
+		{ GUI_KEY_RETURN, 0, GUI_MOD_CTRL }, /* C-RET */
+		{ GUI_KEY_TAB, 0, GUI_MOD_SHIFT }, /* S-TAB is CSI Z */
+		{ GUI_KEY_BACKSPACE, 0, GUI_MOD_CTRL }, /* would be C-h */
+		{ GUI_KEY_NONE, '[', GUI_MOD_ALT }, /* bare ESC [ is CSI */
+		{ GUI_KEY_NONE, 'O', GUI_MOD_ALT }, /* bare ESC O is SS3 */
+		{ GUI_KEY_NONE, ']', GUI_MOD_ALT }, /* bare ESC ] is OSC */
+		{ GUI_KEY_NONE, 0, 0 },
+		{ GUI_KEY_NONE, 0x1b, 0 },
+	};
+	size_t i;
+
+	for (i = 0; i < sizeof(none) / sizeof(*none); i++) {
+		CHECKF(gui_key_encode(&none[i], out) == 0,
+		    "entry %zu was encoded", i);
+	}
+	/* A character beyond ASCII is UTF-8, and Alt puts ESC in front. */
+	CHECK(gui_key_encode(&(struct gui_key) { GUI_KEY_NONE, 0x4E2D, 0 }, out)
+	    == 3);
+	CHECK(gui_key_encode(
+		  &(struct gui_key) { GUI_KEY_NONE, 0x1F600, GUI_MOD_ALT }, out)
+	    == 5);
+}
+
+/* Reading from a pipe whose writer is still open: a bare ESC has no
+ * VTIME to end it, so the frontend's own timeout has to. */
+static void test_frontend_bare_esc_times_out(void)
+{
+	struct key_event got;
+	int fds[2];
+	time_t start = time(NULL);
+
+	kg_frontend_enable();
+	if (pipe(fds) != 0) {
+		CHECK(!"pipe failed");
+		return;
+	}
+	running = 1;
+	CHECK(write(fds[1], "\x1b", 1) == 1);
+	got = editor_read_key(fds[0]);
+	CHECK(KEY_IS(got, KEY_BASE_ESC, 0));
+	CHECK(time(NULL) - start < 3);
+	/* ... and the key after it is its own key, not merged in. */
+	CHECK(write(fds[1], "a", 1) == 1);
+	CHECK(KEY_IS(editor_read_key(fds[0]), 'a', 0));
+	close(fds[0]);
+	close(fds[1]);
+}
+
+static void test_frontend_eof_is_c_g_and_stops(void)
+{
+	struct key_event got;
+	int fds[2];
+
+	if (pipe(fds) != 0) {
+		CHECK(!"pipe failed");
+		return;
+	}
+	running = 1;
+	close(fds[1]);
+	got = editor_read_key(fds[0]);
+	CHECK(!running);
+	CHECK(KEY_IS(got, 'g', KEY_MOD_CTRL));
+	close(fds[0]);
+}
+
+static void test_frontend_size_report_is_not_a_key(void)
+{
+	static const char stream[] = "\x1b[8;31;99tq";
+	struct key_event got;
+	int fds[2];
+
+	if (pipe(fds) != 0) {
+		CHECK(!"pipe failed");
+		return;
+	}
+	running = 1;
+	CHECK(write(fds[1], stream, sizeof(stream) - 1) > 0);
+	close(fds[1]);
+	got = editor_read_key(fds[0]);
+	CHECK(KEY_IS(got, 'q', 0)); /* the report was swallowed */
+	CHECK(win_total_rows == 31 && win_total_cols == 99);
+	close(fds[0]);
+	/* Absurd and malformed reports change nothing and cost no key. */
+	CHECK(KEY_IS(decode_escape("\x1b[8;99999;80tq", 15), 'q', 0));
+	CHECK(win_total_rows == 31);
+	CHECK(KEY_IS(decode_escape("\x1b[8;5tq", 8), KEY_BASE_ESC, 0));
+}
+
+static void test_frontend_osc_52_reaches_the_frontend(void)
+{
+	static const char bel[] = "\x1b]52;c;aGk=\x07z";
+	static const char st[] = "\x1b]52;c;aGk=\x1b\\z";
+	struct key_event got;
+	int fds[2];
+
+	osc_seen_count = 0;
+	if (pipe(fds) != 0) {
+		CHECK(!"pipe failed");
+		return;
+	}
+	running = 1;
+	CHECK(write(fds[1], bel, sizeof(bel) - 1) > 0);
+	CHECK(write(fds[1], st, sizeof(st) - 1) > 0);
+	close(fds[1]);
+	got = editor_read_key(fds[0]);
+	CHECK(KEY_IS(got, 'z', 0));
+	CHECK(osc_seen_count == 1 && osc_seen_len == 9
+	    && strcmp(osc_seen, "52;c;aGk=") == 0);
+	got = editor_read_key(fds[0]);
+	CHECK(KEY_IS(got, 'z', 0));
+	CHECK(osc_seen_count == 2);
+	close(fds[0]);
+}
+
+static void test_frontend_oversize_osc_is_dropped_whole(void)
+{
+	size_t n = 11 * 1024 * 1024 + 100, i;
+	char *buf = malloc(n + 16);
+	struct key_event got;
+	int fds[2];
+	pid_t writer;
+
+	if (!buf) {
+		CHECK(!"malloc failed");
+		return;
+	}
+	memcpy(buf, "\x1b]52;c;", 7);
+	for (i = 7; i < n; i++) {
+		buf[i] = 'A';
+	}
+	memcpy(buf + n, "\x07z", 2);
+	if (pipe(fds) != 0) {
+		CHECK(!"pipe failed");
+		free(buf);
+		return;
+	}
+	writer = fork();
+	if (writer == 0) {
+		close(fds[0]);
+		for (i = 0; i < n + 2; i += 65536) {
+			size_t chunk = n + 2 - i < 65536 ? n + 2 - i : 65536;
+
+			if (write(fds[1], buf + i, chunk) < 0) {
+				break;
+			}
+		}
+		_exit(0);
+	}
+	close(fds[1]);
+	running = 1;
+	osc_seen_count = 0;
+	got = editor_read_key(fds[0]);
+	CHECK(KEY_IS(got, 'z', 0)); /* the tail was consumed, not typed */
+	CHECK(osc_seen_count == 0); /* and nothing was handed over */
+	close(fds[0]);
+	waitpid(writer, NULL, 0);
+	free(buf);
+}
+
 int main(void)
 {
 	RUN(test_sigwinch_handling);
@@ -691,5 +983,13 @@ int main(void)
 	RUN(test_invalid_escape_sequences_are_bounded);
 	RUN(test_esc_before_an_escape_sequence_is_two_keys);
 	RUN(test_incomplete_escape_keeps_later_input);
+	RUN(test_gui_keys_round_trip_every_named_key);
+	RUN(test_gui_keys_round_trip_plain_and_meta_keys);
+	RUN(test_gui_keys_refuse_what_a_terminal_cannot_send);
+	RUN(test_frontend_bare_esc_times_out);
+	RUN(test_frontend_eof_is_c_g_and_stops);
+	RUN(test_frontend_size_report_is_not_a_key);
+	RUN(test_frontend_osc_52_reaches_the_frontend);
+	RUN(test_frontend_oversize_osc_is_dropped_whole);
 	return test_summary();
 }

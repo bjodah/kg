@@ -6,10 +6,20 @@
 .Nd a small text editor with Emacs keybindings
 .Sh SYNOPSIS
 .Nm
-.Op Fl QRVh
+.Op Fl GQRVh
 .Op Ar file ...
 .Sh OPTIONS
 .Bl -tag -width Ds
+.It Fl G
+Run as the child of
+.Xr kg-gui 1 :
+read and write the terminal protocol on standard input and output, which
+must be pipes, without touching a terminal.
+For
+.Xr kg-gui 1 ;
+not for interactive use.
+See
+.Sx GUI FRONT END .
 .It Fl Q
 Do not load the Lisp init file.
 Use this to recover from a broken configuration.
@@ -4776,6 +4786,53 @@ ends it, and quitting kg terminates a program kg launched but only
 detaches from one it attached to.
 An adapter that cannot be asked politely is closed, and a child kg
 started is killed as the backstop.
+.Sh GUI FRONT END
+.Xr kg-gui 1
+is a separate program that runs
+.Nm
+in a window.
+It starts
+.Nm
+with
+.Fl G ,
+standard input and output on pipes, and acts as a small terminal for it,
+so everything in this manual applies unchanged.
+Under
+.Fl G
+.Nm
+does not use termios, ioctl or
+.Ev TERM
+(which it sets to
+.Li xterm-256color
+for itself and for the programs it runs), never enters an alternate
+screen, refuses
+.Ic C-z ,
+and asks for mouse reports and bracketed paste unconditionally.
+.Pp
+The window size arrives in band, as the xterm report
+.Dq CSI 8 ; rows ; cols t ,
+once before the first frame and again on every resize.
+Two more strings travel in both directions as OSC sequences, both base64
+encoded so no byte of a clipboard or file name can become terminal syntax.
+The kill ring's newest entry is sent to the window as OSC 52 whenever a
+command changes it, once per command rather than once per kill, and OSC 52
+from the window is pushed on the kill ring unless it is already the newest
+entry.
+The current buffer's name is sent as OSC 2, the window title, whenever it
+changes.
+.Pp
+The Lisp variable
+.Va kg-gui-inhibit-clipboard ,
+when set non-nil in the init file, turns the clipboard exchange off.
+It has no effect without Lisp.
+.Pp
+Chords that xterm cannot express, such as
+.Ic C-S-x ,
+.Ic C-; ,
+.Ic C-RET
+and
+.Ic Super
+combinations, cannot be bound in the window either.
 .Sh READ-ONLY MODE
 .Ic M-x read-only-mode
 .Pq bound to Ic C-x C-q
@@ -5678,6 +5735,7 @@ Trusted code; see
 .Sx DEBUGGER .
 .El
 .Sh SEE ALSO
+.Xr kg-gui 1 ,
 .Xr mg 1 ,
 .Xr emacs 1 ,
 .Xr vi 1

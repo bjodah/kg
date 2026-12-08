@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=kg
+GenericName=Text Editor
+Comment=Small Emacs-style text editor
+TryExec=kg-gui
+Exec=kg-gui %F
+Icon=@APP_ID@
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/plain;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-python;text/x-java;text/x-makefile;text/markdown;application/x-shellscript;text/x-yaml;application/xml;text/html;text/javascript;text/x-rust;text/x-go;text/x-lua;text/x-patch;text/csv;application/json;text/x-tex;text/css;application/toml;
+StartupNotify=true
+StartupWMClass=@APP_ID@
+Keywords=emacs;editor;text;

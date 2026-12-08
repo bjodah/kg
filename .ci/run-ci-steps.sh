@@ -350,6 +350,7 @@ copy_tree() {
 		--exclude='*.gcno' \
 		--exclude='*.plist' \
 		--exclude=src/kg \
+		--exclude=gui/kg-gui \
 		--exclude='src/.features-*' \
 		--exclude='src/.with-lisp-*' \
 		. | tar -xf - -C "${dest}"

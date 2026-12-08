@@ -6,6 +6,20 @@ All relevant changes to the project are documented in this file.
 
 ### Changes
 
+- **kg can run in a window.**  `kg-gui`, an optional GTK4 front end
+  (`make WITH_GUI=1`, installed by `make install-gui`), starts the
+  editor as `kg -G` on pipes and draws what it sends, so every key,
+  mode and init file works as in a terminal.  The system clipboard follows
+  the kill ring (OSC 52 both ways, once per command, never echoed back;
+  `(setq kg-gui-inhibit-clipboard t)` turns it off), the window title
+  follows the buffer, and font and colours come from
+  `~/.config/kg/gui.conf`.  `-G` itself is always built in and is not for
+  interactive use: no termios, no `$TERM` gates, size in band as
+  `CSI 8 ; rows ; cols t`, `C-z` refused, a closed pipe a normal exit.
+  A new icon (CC0-1.0), `.desktop` file and AppStream metainfo for the
+  application ID `se.bjodah.kg` ship with it; the portable half of the GUI
+  (`gui/`) is unit-tested and fuzzed in every build.  See kg-gui(1).
+
 - **Completion is vertico-shaped now.**  The `M-x`, `C-x C-f` and
   `C-x b` prompts used to narrow substring-style into an inline
   `{a | b}` list, ido-style.  Typing now narrows orderless -- every

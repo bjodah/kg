@@ -138,3 +138,12 @@ size_t __attribute__((weak)) kg_lisp_variable_string(
 	}
 	return 0;
 }
+
+/* Weak stand-in for kg_frontend_osc_in(): tty.o hands kg -G's clipboard
+ * strings to it, and no suite but test_frontend (which runs the real
+ * kg) has the kill ring and the Lisp adapter behind it. */
+void __attribute__((weak)) kg_frontend_osc_in(const char *payload, size_t len)
+{
+	(void)payload;
+	(void)len;
+}

@@ -50,6 +50,8 @@
 #include "dap.h"
 #include "def.h"
 #include "event.h"
+#include "frontend.h"
+#include "frontend_sync.h"
 #include "kbd.h"
 #include "lisp.h"
 #include "lsp.h"
@@ -62,6 +64,7 @@
 #include "process_table.h"
 #include "register.h"
 #include "spell.h"
+#include "tty.h"
 #include "winmgr.h"
 #include "yank.h"
 
@@ -140,9 +143,10 @@ void init_editor(void)
 static int usage(FILE *fp, int rc)
 {
 	fprintf(fp,
-	    "Usage: kg [-QRVh] [file ...]\n"
+	    "Usage: kg [-GQRVh] [file ...]\n"
 	    "\n"
 	    "Options:\n"
+	    "  -G  Run as the child of kg-gui (not for interactive use)\n"
 	    "  -Q  Do not load the Lisp init file\n"
 	    "  -R  Open file(s) read-only\n"
 	    "  -V  Print version and exit\n"
@@ -238,9 +242,36 @@ static bool start_lisp(char *refusal, size_t size)
 	return true;
 }
 
+/* One command-line option.  -1 means carry on parsing; anything else is
+ * the exit status (-V and -h finish the run, a bad option fails it). */
+static int handle_option(int opt, int *readonly, int *no_init)
+{
+	switch (opt) {
+	case 'G':
+		kg_frontend_enable();
+		return -1;
+	case 'Q':
+		*no_init = 1;
+		return -1;
+	case 'R':
+		*readonly = 1;
+		return -1;
+	case 'V':
+		printf("kg %s %s %s %s %s %s\n", KG_VERSION,
+		    kg_lisp_active() ? "+lisp" : "-lisp",
+		    KG_FEATURE_TREE_SITTER, KG_FEATURE_LSP, KG_FEATURE_DAP,
+		    KG_FEATURE_ENCHANT);
+		return 0;
+	case 'h':
+		return usage(stdout, 0);
+	default:
+		return usage(stderr, 1);
+	}
+}
+
 int main(int argc, char **argv)
 {
-	int opt, readonly = 0, no_init = 0;
+	int opt, rc, readonly = 0, no_init = 0;
 	char lisp_refusal[256] = { 0 };
 
 #ifdef _WIN32
@@ -250,24 +281,10 @@ int main(int argc, char **argv)
 #define KG_GETOPT getopt
 #define KG_OPTIND optind
 #endif
-	while ((opt = KG_GETOPT(argc, argv, "QRVh")) != -1) {
-		switch (opt) {
-		case 'Q':
-			no_init = 1;
-			break;
-		case 'R':
-			readonly = 1;
-			break;
-		case 'V':
-			printf("kg %s %s %s %s %s %s\n", KG_VERSION,
-			    kg_lisp_active() ? "+lisp" : "-lisp",
-			    KG_FEATURE_TREE_SITTER, KG_FEATURE_LSP,
-			    KG_FEATURE_DAP, KG_FEATURE_ENCHANT);
-			return 0;
-		case 'h':
-			return usage(stdout, 0);
-		default:
-			return usage(stderr, 1);
+	while ((opt = KG_GETOPT(argc, argv, "GQRVh")) != -1) {
+		rc = handle_option(opt, &readonly, &no_init);
+		if (rc >= 0) {
+			return rc;
 		}
 	}
 
@@ -316,6 +333,7 @@ int main(int argc, char **argv)
 		    "Init file error: %s", kg_lisp_last_error());
 	}
 	inhibit_startup_screen = startup_screen_inhibited();
+	editor_frontend_await_size(STDIN_FILENO);
 	while (running) {
 		editor_process_pending_signals();
 		compilation_poll();
@@ -346,6 +364,7 @@ int main(int argc, char **argv)
 			 * changed buffer text will show up in this frame
 			 * rather than the one after. */
 			kg_event_drain_safe();
+			kg_frontend_sync();
 			editor_refresh_screen();
 		}
 		editor_process_keypress(STDIN_FILENO);

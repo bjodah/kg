@@ -63,4 +63,10 @@ enum kg_idle_wake {
 enum kg_idle_wake kg_idle_wait(
     int fd, const int *extra, int count, int timeout_ms);
 
+/* `kg -G` only (src/frontend.h): before the first frame, take the size
+ * kg-gui reports in band -- "CSI 8 ; rows ; cols t" -- waiting at most
+ * KG_FRONTEND_SIZE_WAIT_MS, and keep the 24x80 layout otherwise.  A byte
+ * that is not the start of that report stays queued for the main loop. */
+void editor_frontend_await_size(int fd);
+
 #endif /* KG_TTY_H */

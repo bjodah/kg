@@ -1,0 +1,108 @@
+.Dd December 8, 2026
+.Dt KG-GUI 1
+.Os
+.Sh NAME
+.Nm kg-gui
+.Nd run the kg editor in a window
+.Sh SYNOPSIS
+.Nm
+.Op Fl QR
+.Op Ar file ...
+.Nm
+.Fl V
+.Nm
+.Fl h
+.Sh DESCRIPTION
+.Nm
+opens a window and runs
+.Xr kg 1
+in it.
+It is a thin front end: the editor is the same program that runs in a
+terminal, started with
+.Fl G
+and connected by pipes, and the window draws what it sends.
+Everything in
+.Xr kg 1
+applies, including the key bindings and the Lisp init file.
+.Pp
+Arguments other than
+.Fl V
+and
+.Fl h
+go to
+.Xr kg 1
+unchanged, so
+.Fl Q ,
+.Fl R
+and file names work as they do there.
+.Bl -tag -width Ds
+.It Fl V
+Print the version of
+.Nm
+and the toolkit, and the version line of the
+.Xr kg 1
+it found, and exit.
+Needs no display.
+.It Fl h
+Print a short usage message and exit.
+.El
+.Pp
+The system clipboard and the kill ring are kept in step: a kill or copy
+sets the clipboard, and the clipboard is pushed on the kill ring when the
+window gains focus.
+The window title follows the current buffer.
+If
+.Xr kg 1
+exits other than normally the window stays up with the end of its error
+output and a choice of restarting or closing.
+.Sh KEYS
+A key is sent to
+.Xr kg 1
+as the bytes an xterm would send, so exactly the terminal's chords exist.
+Alt is Meta.
+Ctrl+Shift+V pastes the clipboard as one bracketed paste.
+.Sh CONFIGURATION
+.Nm
+reads
+.Pa $XDG_CONFIG_HOME/kg/gui.conf
+.Pq Pa ~/.config/kg/gui.conf
+if it exists.
+Lines are
+.Ql key = value ;
+a
+.Ql #
+starts a comment.
+An unknown key or a bad value is reported on standard error and skipped.
+.Bl -tag -width Ds
+.It Li font = Ar family
+The font family; default
+.Li Monospace .
+.It Li font_size = Ar points
+The size in points; default 12.
+.It Li foreground | background | cursor = Ar #rrggbb
+The default text, background and cursor colours.
+.It Li color0 .. color15 = Ar #rrggbb
+The sixteen colours
+.Xr kg 1
+names with the SGR codes 30-37 and 90-97, in that order.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev KG_GUI_KG
+The
+.Xr kg 1
+to run.
+By default the one beside
+.Nm ,
+then the first on
+.Ev PATH .
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa $XDG_CONFIG_HOME/kg/gui.conf
+Font and colours.
+.El
+.Sh SEE ALSO
+.Xr kg 1
+.Sh AUTHORS
+.An Bj\(:orn Ingvar Dahlgren

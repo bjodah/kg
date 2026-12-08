@@ -1,0 +1,10 @@
+The kg icon artwork in this directory (kg.svg, kg-symbolic.svg and the
+PNG and ICO files generated from them by `make gui-icons`) is an original
+work dedicated to the public domain under CC0 1.0 Universal:
+
+    https://creativecommons.org/publicdomain/zero/1.0/
+
+SPDX-License-Identifier: CC0-1.0
+
+It is not derived from doc/kg.png (a Flaticon icon under an attribution
+licence); nothing installed by `make install-gui` is.

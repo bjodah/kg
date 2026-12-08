@@ -275,11 +275,12 @@ standard VT100 escape sequences.
 ## Usage
 
 ```
-kg [-QRVh] [file ...]
+kg [-GQRVh] [file ...]
 ```
 
 | Option | Description                  |
 |--------|------------------------------|
+| `-G`   | Run as the child of kg-gui (internal; not for interactive use) |
 | `-Q`   | Do not load the Lisp init file |
 | `-R`   | Open file(s) read-only       |
 | `-V`   | Print version (and enabled features) and exit       |
@@ -449,6 +450,33 @@ Dictionaries are found at run time through Enchant's providers. `kg -V`
 prints `+enchant` or `-enchant` to say which this binary is. See
 [kg(1)](https://man.troglobit.com/man1/kg.1.html) for details.
 
+
+## GUI (optional, off by default)
+
+`kg-gui` runs the same editor in a native window: GTK4 on Linux and
+FreeBSD (Win32 and Cocoa are planned).  It is a separate binary that starts
+`kg -G` on pipes and draws what kg sends, so every key binding, the Lisp
+init file and every mode work as in a terminal, and a crash on either side
+cannot corrupt the other.  The system clipboard follows the kill ring (OSC
+52 in both directions), the window title follows the buffer, and the
+mouse works.  Font and colours are set in `~/.config/kg/gui.conf`
+(`font = Monospace`, `font_size = 12`, `foreground`, `background`,
+`cursor` and `color0`..`color15` as `#rrggbb`); see kg-gui(1).
+
+Needs GTK4 at build time (`libgtk-4-dev`, `gtk4-devel`, `gtk4`), so it is
+off unless asked for:
+
+```bash
+make WITH_GUI=1
+sudo make install WITH_GUI=1   # also installs the .desktop file, icon and metainfo
+```
+
+The terminal editor builds the same either way.  The window, desktop file
+and icon use the application ID `se.bjodah.kg` (`make APP_ID=...` changes
+the one place it is spelled).  The icon (`data/icons/`) is original
+artwork under CC0-1.0, unrelated to the Flaticon image above.  Keys are
+sent as an xterm would send them, so chords a terminal cannot express
+(`C-S-x`, `C-;`, `C-RET`, `Super-`) are not bindable in the window either.
 
 ## Development
 

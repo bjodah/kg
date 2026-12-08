@@ -240,6 +240,39 @@ override CFLAGS += -DKG_USE_ENCHANT=1 $(ENCHANT_CFLAGS)
 override LDLIBS += $(ENCHANT_LIBS)
 endif
 
+# The native GUI front end (doc/plans/2026-12-08-kg-gui.md) is the one
+# optional subsystem that is not part of the feature stamp: `kg -G` is
+# always compiled into kg, and WITH_GUI only decides whether the separate
+# gui/kg-gui binary (GTK4, a build-time dependency, hence OFF by default)
+# is built and installed.  The portable half in gui/*.c is built and
+# unit-tested by every `make check` regardless.  APP_ID is the one place
+# the reverse-DNS application id is spelled: the .desktop and metainfo
+# files are generated from data/*.in with it, and gui/gtk compiles it in.
+WITH_GUI ?= 0
+APP_ID ?= se.bjodah.kg
+GUIDIR = gui
+
+ifneq ($(WITH_GUI),0)
+ifneq ($(WITH_GUI),1)
+$(error WITH_GUI must be 0 or 1)
+endif
+endif
+ifeq ($(WITH_GUI),1)
+ifeq ($(filter-out clean distclean,$(MAKECMDGOALS)),)
+ifneq ($(MAKECMDGOALS),)
+SKIP_GTK_CHECK = 1
+endif
+endif
+ifneq ($(SKIP_GTK_CHECK),1)
+ifeq ($(shell pkg-config --exists gtk4 && echo yes),yes)
+GTK_CFLAGS := $(shell pkg-config --cflags gtk4)
+GTK_LIBS := $(shell pkg-config --libs gtk4)
+else
+$(error gtk4 not found (pkg-config gtk4 failed); install libgtk-4-dev (gtk4-devel, gtk4), or build with 'WITH_GUI=0')
+endif
+endif
+endif
+
 # One stamp for the whole feature configuration, so an object compiled
 # under one set of -D flags is never mistaken for up to date under another.
 # It replaced LISP_CONFIG when the tree-sitter axis arrived, and gained the
@@ -483,7 +516,7 @@ SPELL_SRCS = spell_core.c spell.c spell_cmd.c
 SPELL_ALL = $(TESTDIR)/test_spell
 
 # Source files
-SRCS = main.c tty.c async.c syntax.c $(SYNTAX_BACKEND_SRCS) autocomplete.c buffer.c fileio.c \
+SRCS = main.c tty.c frontend.c frontend_sync.c base64.c async.c syntax.c $(SYNTAX_BACKEND_SRCS) autocomplete.c buffer.c fileio.c \
        display.c search.c basic.c word.c kbd.c yank.c undo.c help.c describe.c bufmgr.c minibuf.c prefixarg.c winmgr.c winconfig.c cmd.c cmdstate.c keyevent.c keymap.c macro.c \
        shell.c path.c rect.c $(LISP_SRCS) $(PROTOCOL_SRCS) $(LSP_SRCS) $(DAP_SRCS) $(DAP_EDITOR_SRCS) keybind.c mode.c vgeom.c localvars.c compile.c compile_parse.c \
        compile_nav.c next_error.c occur.c register.c visit.c fileline.c xref.c lsp_log.c \
@@ -535,7 +568,9 @@ TESTBINS = $(TESTDIR)/test_undo $(TESTDIR)/test_buffer \
            $(TESTDIR)/test_occur $(TESTDIR)/test_gitdiag \
            $(TESTDIR)/test_readonly \
            $(TESTDIR)/test_perf \
-           $(TESTDIR)/test_spell
+           $(TESTDIR)/test_spell \
+           $(TESTDIR)/test_gui_vtgrid $(TESTDIR)/test_gui_misc \
+           $(TESTDIR)/test_frontend
 # Each backend's own suite exists only where that backend does: it links
 # that backend's object and asserts what it paints, so neither is a suite
 # the other configuration can run at all.  test_syntax_legacy asserts the
@@ -630,7 +665,7 @@ FUZZ_SRCS = $(TESTDIR)/fuzz_keypress.c $(TESTDIR)/fuzz_stubs.c \
 	    $(OBJDIR)/undo.c $(OBJDIR)/rect.c $(OBJDIR)/syntax.c \
 	    $(OBJDIR)/shindent.c $(OBJDIR)/prefixarg.c \
 	    $(addprefix $(OBJDIR)/,$(SYNTAX_BACKEND_SRCS)) \
-	    $(OBJDIR)/tty.c $(OBJDIR)/async.c $(OBJDIR)/macro.c $(OBJDIR)/mouse.c \
+	    $(OBJDIR)/tty.c $(OBJDIR)/frontend.c $(OBJDIR)/frontend_sync.c $(OBJDIR)/base64.c $(OBJDIR)/async.c $(OBJDIR)/macro.c $(OBJDIR)/mouse.c \
 	    $(OBJDIR)/paste.c \
 	    $(addprefix $(OBJDIR)/,$(LISP_SRCS)) \
 	    $(addprefix $(OBJDIR)/,$(PROTOCOL_SRCS)) \
@@ -650,8 +685,9 @@ FUZZBIN_LSP_JSON = $(TESTDIR)/fuzz_lsp_json
 FUZZBIN_WIDTH = $(TESTDIR)/fuzz_width
 FUZZBIN_KEYBIND = $(TESTDIR)/fuzz_keybind
 FUZZBIN_FRAMES = $(TESTDIR)/fuzz_frames
+FUZZBIN_VTGRID = $(TESTDIR)/fuzz_vtgrid
 FUZZBIN_DAP_DISPATCH = $(TESTDIR)/fuzz_dap_dispatch
-FUZZBINS = $(FUZZBIN) $(FUZZBIN_SYNTAX) $(FUZZBIN_DIRLOCALS) $(FUZZBIN_REGEX) $(FUZZBIN_LOCALVARS) $(FUZZBIN_COMPILE_PARSE) $(FUZZBIN_LSP_JSON) $(FUZZBIN_WIDTH) $(FUZZBIN_KEYBIND) $(FUZZBIN_FRAMES)
+FUZZBINS = $(FUZZBIN) $(FUZZBIN_SYNTAX) $(FUZZBIN_DIRLOCALS) $(FUZZBIN_REGEX) $(FUZZBIN_LOCALVARS) $(FUZZBIN_COMPILE_PARSE) $(FUZZBIN_LSP_JSON) $(FUZZBIN_WIDTH) $(FUZZBIN_KEYBIND) $(FUZZBIN_FRAMES) $(FUZZBIN_VTGRID)
 # The debugger's dispatcher exists only on its own axis, so its target
 # joins the aggregates only there -- `make fuzz-smoke WITH_DAP=0` must not
 # ask clang to build a client that configuration does not have.
@@ -744,7 +780,7 @@ PTY_TESTS = $(sort $(wildcard $(TESTDIR)/pty/*.yaml))
 # suites that never link Lisp.
 TEST_SRCS_OBJS = $(OBJDIR)/undo.o $(OBJDIR)/buffer.o $(OBJDIR)/shindent.o \
                  $(OBJDIR)/syntax.o $(SYNTAX_BACKEND_OBJS) \
-                 $(OBJDIR)/width.o $(OBJDIR)/marker.o $(OBJDIR)/decor.o \
+                 $(OBJDIR)/width.o $(OBJDIR)/frontend.o $(OBJDIR)/marker.o $(OBJDIR)/decor.o \
                  $(OBJDIR)/cmdstate.o $(OBJDIR)/event.o \
                  $(OBJDIR)/process.o $(OBJDIR)/process_table.o \
                  $(PROTOCOL_OBJS) $(LSP_OBJS) $(DAP_OBJS) \
@@ -803,7 +839,7 @@ endif
 # Project metrics
 SCC ?= scc
 SCC_PATHS ?= src test
-SCC_COMPLEXITY_PATHS ?= src
+SCC_COMPLEXITY_PATHS ?= src gui
 # The whole-tree complexity ceiling.  `make complexity-check` sums scc's
 # per-file complexity over $(SCC_COMPLEXITY_PATHS) and fails above
 # SCC_COMPLEXITY_MAX; a single file above SCC_FILE_COMPLEXITY_MAX fails
@@ -817,10 +853,10 @@ SCC_COMPLEXITY_PATHS ?= src
 # SCC_COMPLEXITY_MAX=...` pair, what pmccabe said -- in the COMMIT
 # MESSAGE.  The history lives in `git log`; this comment describes only
 # what the knobs mean today.
-SCC_COMPLEXITY_MAX ?= 11763
+SCC_COMPLEXITY_MAX ?= 12485
 SCC_FILE_COMPLEXITY_MAX ?= 399
 PMCCABE ?= pmccabe
-PMCCABE_PATHS ?= $(addprefix $(OBJDIR)/,$(SRCS))
+PMCCABE_PATHS ?= $(addprefix $(OBJDIR)/,$(SRCS)) $(wildcard $(GUIDIR)/*.c $(GUIDIR)/gtk/*.c)
 # Per-function backstop for `make pmccabe-check`: no function in the tree
 # may measure above this.  The worst today is draw_window_rows at 67.
 # Lower it, do not raise it -- and a move in either direction
@@ -862,7 +898,7 @@ COVERAGE_BASELINE_HOW ?= 'make coverage PTY_JOBS=8 PTY_ACCEPT_ARGS=--require-too
 COVERAGE_BASELINE_NOTE ?= 'Per-file floors: no file may cover a smaller share of its lines or functions than it does here. Measured with the recipe in "how"; PTY_JOBS does not change the result (verified: PTY_JOBS=1 and two PTY_JOBS=8 runs agreed file for file), so the lane keeps the fast setting.'
 CLANG_FORMAT ?= clang-format
 FUZZ_CC ?= clang
-FORMAT_FILES = $(wildcard $(OBJDIR)/*.[ch] $(TESTDIR)/*.[ch])
+FORMAT_FILES = $(wildcard $(OBJDIR)/*.[ch] $(TESTDIR)/*.[ch] $(GUIDIR)/*.[ch] $(GUIDIR)/gtk/*.[ch])
 BEAR ?= bear
 CLANG_CC ?= clang
 COMPILE_DB_FILE ?= compile_commands.json
@@ -889,7 +925,8 @@ IWYU_RESOURCE_DIR ?= $(shell d=$$("$(IWYU)" -print-resource-dir 2>/dev/null); \
 	d=$$($(CLANG_CC) -print-resource-dir 2>/dev/null); echo "$$d")
 IWYU_ARGS ?= -Xiwyu --error=1 -Xiwyu --mapping_file=$(CURDIR)/utils/iwyu.imp \
 	$(if $(IWYU_RESOURCE_DIR),-resource-dir $(IWYU_RESOURCE_DIR))
-IWYU_FILES = $(addprefix $(CURDIR)/$(OBJDIR)/,$(SRCS))
+IWYU_FILES = $(addprefix $(CURDIR)/$(OBJDIR)/,$(SRCS)) \
+	$(addprefix $(CURDIR)/,$(wildcard $(GUIDIR)/*.c))
 
 all: $(TARGET)
 
@@ -932,6 +969,34 @@ $(TARGET): $(OBJS) $(FE_OBJ) $(REGEX_OBJS)
 
 $(OBJDIR)/%.o: $(OBJDIR)/%.c $(HDRS)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# kg-gui's portable half (gui/*.c: no toolkit) is compiled in every build and
+# unit-tested by every `make check`; only gui/gtk/ needs GTK4.  It links
+# kg's own src/width.o so the two cannot disagree about a glyph's width.
+GUI_PORTABLE = vtgrid keys pointer child config
+GUI_PORTABLE_OBJS = $(addprefix $(GUIDIR)/,$(addsuffix .o,$(GUI_PORTABLE)))
+GUI_HDRS = $(wildcard $(GUIDIR)/*.h)
+GUI_CFLAGS = -I$(OBJDIR) -I$(GUIDIR)
+GUI_TARGET = $(GUIDIR)/kg-gui
+
+# What the static-analysis lane (.ci/ci-06) compiles under `bear` beside
+# `all`, so the portable half is in the compilation database whether or
+# not GTK is installed.
+gui-portable: $(GUI_PORTABLE_OBJS)
+
+$(GUIDIR)/%.o: $(GUIDIR)/%.c $(GUI_HDRS)
+	$(CC) $(CFLAGS) $(GUI_CFLAGS) -c $< -o $@
+
+ifeq ($(WITH_GUI),1)
+all: $(GUI_TARGET)
+
+$(GUIDIR)/gtk/%.o: $(GUIDIR)/gtk/%.c $(GUI_HDRS)
+	$(CC) $(CFLAGS) $(GUI_CFLAGS) $(GTK_CFLAGS) -DKG_APP_ID='"$(APP_ID)"' \
+		-DKG_VERSION_STRING='"$(KG_VERSION)"' -c $< -o $@
+
+$(GUI_TARGET): $(GUIDIR)/gtk/kg-gui.o $(GUI_PORTABLE_OBJS) $(OBJDIR)/width.o $(OBJDIR)/base64.o
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(GTK_LIBS) $(LDLIBS)
+endif
 
 $(OBJDIR)/tiny_regex.o: fe/tiny-regex-c/re.c fe/tiny-regex-c/re.h
 	$(CC) $(FE_CFLAGS) -c $< -o $@
@@ -976,7 +1041,7 @@ $(OBJDIR)/fe_run.o: fe/fe_run.c fe/fe.h fe/fe_internal.h
 $(OBJDIR)/fe_unwind.o: fe/fe_unwind.c fe/fe.h fe/fe_internal.h fe/fe_perf.h
 	$(CC) $(FE_CFLAGS) -c $< -o $@
 
-check: header-check lisp-include-check docs-check external-quarantine-check lisp-compat-check lisp-prelude-check lisp-package-check forecast-check lisp-oracle-check lisp-gc-stress-check package-compat-check prelude-census-check prelude-probe-link-check forecast-init-check check-unit-decoding check-pty-tokens check-unit check-pty
+check: header-check install-gui-check lisp-include-check docs-check external-quarantine-check lisp-compat-check lisp-prelude-check lisp-package-check forecast-check lisp-oracle-check lisp-gc-stress-check package-compat-check prelude-census-check prelude-probe-link-check forecast-init-check check-unit-decoding check-pty-tokens check-unit check-pty
 
 # Cheap documentation drift: every key the built-in help table names has
 # to be spelled somewhere in kg(1).  Not a substitute for reading either
@@ -1276,6 +1341,11 @@ header-check:
 			$(CC) $(CFLAGS) -fsyntax-only -x c - || exit 1; \
 		n=$$((n + 1)); \
 	done; \
+	for h in $(wildcard $(GUIDIR)/*.h); do \
+		printf '#include "%s"\nextern int kg_header_check;\n' "$$h" | \
+			$(CC) $(CFLAGS) $(GUI_CFLAGS) -fsyntax-only -x c - || exit 1; \
+		n=$$((n + 1)); \
+	done; \
 	test "$$n" -gt 0 || { echo "header-check: no headers found" >&2; exit 1; }; \
 	echo "header-check: $$n header(s) compile standalone"
 
@@ -1461,6 +1531,18 @@ fuzz-width-smoke: $(FUZZBIN_WIDTH) fuzz-width-seed
 		-artifact_prefix=$(FUZZ_ARTIFACTS)/width/ \
 		$(FUZZ_CORPUS)/width
 
+fuzz-vtgrid: $(FUZZBIN_VTGRID)
+
+fuzz-vtgrid-seed:
+	mkdir -p $(FUZZ_CORPUS)/vtgrid
+	cp -f $(FUZZ_SEEDS)/vtgrid/* $(FUZZ_CORPUS)/vtgrid/
+
+fuzz-vtgrid-smoke: $(FUZZBIN_VTGRID) fuzz-vtgrid-seed
+	mkdir -p $(FUZZ_ARTIFACTS)/vtgrid
+	./$(FUZZBIN_VTGRID) $(FUZZ_SMOKE_ARGS) \
+		-artifact_prefix=$(FUZZ_ARTIFACTS)/vtgrid/ \
+		$(FUZZ_CORPUS)/vtgrid
+
 fuzz-keybind: $(FUZZBIN_KEYBIND)
 
 fuzz-keybind-seed:
@@ -1497,9 +1579,9 @@ fuzz-dap-dispatch-smoke: $(FUZZBIN_DAP_DISPATCH) fuzz-dap-dispatch-seed
 		-artifact_prefix=$(FUZZ_ARTIFACTS)/dap_dispatch/ \
 		$(FUZZ_CORPUS)/dap_dispatch
 
-fuzz-seed: fuzz-keypress-seed fuzz-syntax-seed fuzz-dirlocals-seed fuzz-regex-seed fuzz-localvars-seed fuzz-compile-parse-seed fuzz-lsp-json-seed fuzz-width-seed fuzz-keybind-seed fuzz-frames-seed $(addsuffix -seed,$(addprefix fuzz-,$(DAP_FUZZ_TARGETS)))
+fuzz-seed: fuzz-keypress-seed fuzz-syntax-seed fuzz-dirlocals-seed fuzz-regex-seed fuzz-localvars-seed fuzz-compile-parse-seed fuzz-lsp-json-seed fuzz-width-seed fuzz-keybind-seed fuzz-frames-seed fuzz-vtgrid-seed $(addsuffix -seed,$(addprefix fuzz-,$(DAP_FUZZ_TARGETS)))
 
-fuzz-smoke: fuzz-keypress-smoke fuzz-syntax-smoke fuzz-dirlocals-smoke fuzz-regex-smoke fuzz-localvars-smoke fuzz-compile-parse-smoke fuzz-lsp-json-smoke fuzz-width-smoke fuzz-keybind-smoke fuzz-frames-smoke $(addsuffix -smoke,$(addprefix fuzz-,$(DAP_FUZZ_TARGETS)))
+fuzz-smoke: fuzz-keypress-smoke fuzz-syntax-smoke fuzz-dirlocals-smoke fuzz-regex-smoke fuzz-localvars-smoke fuzz-compile-parse-smoke fuzz-lsp-json-smoke fuzz-width-smoke fuzz-keybind-smoke fuzz-frames-smoke fuzz-vtgrid-smoke $(addsuffix -smoke,$(addprefix fuzz-,$(DAP_FUZZ_TARGETS)))
 
 # Randomised differential test against Emacs' own matcher.  Not part of
 # `check`: it needs emacs on PATH, and skips itself with a message when it
@@ -1709,7 +1791,7 @@ EXTRA_compile_parse := $(TESTDIR)/stubs.o       $(OBJDIR)/compile_parse.o $(TEST
 # both no-ops: what this suite observes is the store, the listing's text
 # and the next-error handover, never point moving.
 EXTRA_occur       := $(EXTRA_compile_nav) $(OBJDIR)/occur.o $(REGEX_OBJS)
-EXTRA_tty         := $(TESTDIR)/stubs.o          $(OBJDIR)/tty.o $(OBJDIR)/async.o $(OBJDIR)/fileio.o $(OBJDIR)/keyevent.o $(TEST_SRCS_OBJS)
+EXTRA_tty         := $(TESTDIR)/stubs.o          $(GUIDIR)/keys.o $(OBJDIR)/tty.o $(OBJDIR)/async.o $(OBJDIR)/fileio.o $(OBJDIR)/keyevent.o $(TEST_SRCS_OBJS)
 # The aggregate itself is editor-free: its enabled build drives the real LSP
 # registry and its disabled build reaches the facade's no-op half.
 EXTRA_async       := $(TESTDIR)/stubs.o          $(OBJDIR)/async.o $(TEST_SRCS_OBJS)
@@ -1904,6 +1986,13 @@ EXTRA_fileline    := $(EXTRA_buffer) $(OBJDIR)/fileline.o
 # EXTRA_localvars does -- stubs for the globals test.o itself reaches, and
 # nothing else.
 EXTRA_readonly    := $(TESTDIR)/stubs.o $(TEST_SRCS_OBJS)
+# kg-gui's portable half (gui/): the pure pieces link the same minimal
+# baseline plus their own objects; test_frontend runs the real src/kg, so
+# it depends on it being built.
+EXTRA_gui_vtgrid  := $(EXTRA_readonly) $(GUI_PORTABLE_OBJS) $(OBJDIR)/base64.o
+EXTRA_gui_misc    := $(EXTRA_readonly) $(GUI_PORTABLE_OBJS) $(OBJDIR)/base64.o
+EXTRA_frontend    := $(EXTRA_readonly) $(GUI_PORTABLE_OBJS) $(OBJDIR)/base64.o
+$(TESTDIR)/test_frontend: | $(TARGET)
 
 .SECONDEXPANSION:
 $(filter-out $(TESTDIR)/test_perf,$(TESTBINS)): $(TESTDIR)/test_%: $(TESTDIR)/test_%.o $(TESTDIR)/test.o $$(EXTRA_$$*)
@@ -2086,6 +2175,11 @@ $(FUZZBIN_WIDTH): $(TESTDIR)/fuzz_width.c $(OBJDIR)/width.c $(HDRS)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -I$(OBJDIR) -o $@ \
 		$(TESTDIR)/fuzz_width.c $(OBJDIR)/width.c
 
+$(FUZZBIN_VTGRID): $(TESTDIR)/fuzz_vtgrid.c $(GUIDIR)/vtgrid.c $(OBJDIR)/base64.c $(OBJDIR)/width.c $(HDRS) $(GUI_HDRS)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -I$(OBJDIR) -I$(GUIDIR) -o $@ \
+		$(TESTDIR)/fuzz_vtgrid.c $(GUIDIR)/vtgrid.c $(OBJDIR)/base64.c \
+		$(OBJDIR)/width.c
+
 $(FUZZBIN_KEYBIND): $(TESTDIR)/fuzz_keybind.c $(OBJDIR)/keybind.c $(OBJDIR)/keymap.c $(OBJDIR)/keyevent.c $(OBJDIR)/width.c $(HDRS)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -I$(OBJDIR) -o $@ \
 		$(TESTDIR)/fuzz_keybind.c $(OBJDIR)/keybind.c \
@@ -2135,7 +2229,8 @@ clean:
 	      $(TESTDIR)/prelude_read_eval_split $(TESTDIR)/prelude_gc_probe \
 	      $(FUZZBINS) $(TESTDIR)/fuzz_lsp_frames \
 	      $(FUZZBIN_DAP_DISPATCH) $(REGEX_DIFF_BIN)
-	rm -rf $(PERFOBJDIR) $(TS_FAKE_GRAMMAR_DIR)
+	rm -f $(GUIDIR)/*.o $(GUIDIR)/gtk/*.o $(GUI_TARGET) $(FUZZBIN_VTGRID)
+	rm -rf $(PERFOBJDIR) $(TS_FAKE_GRAMMAR_DIR) $(GUIGEN)
 
 distclean: clean
 	rm -f $(TARGET) $(TESTBINS)
@@ -2149,7 +2244,76 @@ deb:
 release:
 	sh utils/mkrel.sh
 
-install: $(TARGET)
+# ---- GUI data and install (doc/plans/2026-12-08-kg-gui.md) ----
+GUIGEN = $(GUIDIR)/.gen
+KG_VERSION := $(shell sed -n 's/^\#define KG_VERSION "\(.*\)"/\1/p' $(OBJDIR)/def.h)
+RELEASE_DATE ?= $(shell git log -1 --format=%cs 2>/dev/null || date -u +%Y-%m-%d)
+ICONDIR = data/icons
+ICON_SIZES = 16 24 32 48 64 128 256 512
+iconsdir = $(datadir)/icons/hicolor
+
+# The desktop file and the metainfo are templates so the application id is
+# spelled in exactly one place (APP_ID above).  Regenerated every time: it
+# is two seds, and a stale id after `make APP_ID=...` would be silent.
+gui-data:
+	@mkdir -p $(GUIGEN)
+	sed 's/@APP_ID@/$(APP_ID)/g' data/kg.desktop.in > $(GUIGEN)/$(APP_ID).desktop
+	sed -e 's/@APP_ID@/$(APP_ID)/g' -e 's/@VERSION@/$(KG_VERSION)/g' \
+	    -e 's/@DATE@/$(RELEASE_DATE)/g' \
+	    data/kg.metainfo.xml.in > $(GUIGEN)/$(APP_ID).metainfo.xml
+
+# Maintainer tools (rsvg-convert, icotool); builds and installs use the
+# checked-in output.  The check is regenerate-and-diff and skips with a
+# reason where the tools are absent.
+gui-icons:
+	sh utils/gui_icons.sh $(ICONDIR)
+
+gui-icons-check:
+	@if command -v rsvg-convert >/dev/null 2>&1 && \
+	    command -v icotool >/dev/null 2>&1; then \
+		t=$$(mktemp -d) && sh utils/gui_icons.sh $$t && \
+		for f in $$t/kg.ico $$t/png/*.png; do \
+			cmp -s $$f $(ICONDIR)/$${f#$$t/} || \
+			{ echo "gui-icons-check: $${f#$$t/} differs from the SVG master; run make gui-icons" >&2; rm -rf $$t; exit 1; }; \
+		done; rm -rf $$t; echo "gui-icons-check: PNG and ICO match the SVG master"; \
+	else echo "SKIP gui-icons-check: rsvg-convert or icotool not found"; fi
+
+install-gui: gui-data $(if $(filter 1,$(WITH_GUI)),$(GUI_TARGET))
+ifeq ($(WITH_GUI),1)
+	install -d $(DESTDIR)$(bindir)
+	install -m 755 -s $(GUI_TARGET) $(DESTDIR)$(bindir)/kg-gui
+endif
+	install -d $(DESTDIR)$(man1dir)
+	install -m 644 doc/kg-gui.1 $(DESTDIR)$(man1dir)/kg-gui.1
+	install -d $(DESTDIR)$(datadir)/applications $(DESTDIR)$(datadir)/metainfo
+	install -m 644 $(GUIGEN)/$(APP_ID).desktop $(DESTDIR)$(datadir)/applications/
+	install -m 644 $(GUIGEN)/$(APP_ID).metainfo.xml $(DESTDIR)$(datadir)/metainfo/
+	install -d $(DESTDIR)$(iconsdir)/scalable/apps $(DESTDIR)$(iconsdir)/symbolic/apps
+	install -m 644 $(ICONDIR)/kg.svg $(DESTDIR)$(iconsdir)/scalable/apps/$(APP_ID).svg
+	install -m 644 $(ICONDIR)/kg-symbolic.svg $(DESTDIR)$(iconsdir)/symbolic/apps/$(APP_ID)-symbolic.svg
+	for s in $(ICON_SIZES); do \
+		install -d $(DESTDIR)$(iconsdir)/$${s}x$${s}/apps && \
+		install -m 644 $(ICONDIR)/png/kg-$$s.png $(DESTDIR)$(iconsdir)/$${s}x$${s}/apps/$(APP_ID).png || exit 1; \
+	done
+ifeq ($(DESTDIR),)
+	-gtk4-update-icon-cache -q -t $(iconsdir) || gtk-update-icon-cache -q -t $(iconsdir)
+	-update-desktop-database -q $(datadir)/applications
+endif
+
+uninstall-gui:
+	rm -f $(DESTDIR)$(bindir)/kg-gui $(DESTDIR)$(man1dir)/kg-gui.1
+	rm -f $(DESTDIR)$(datadir)/applications/$(APP_ID).desktop
+	rm -f $(DESTDIR)$(datadir)/metainfo/$(APP_ID).metainfo.xml
+	rm -f $(DESTDIR)$(iconsdir)/scalable/apps/$(APP_ID).svg
+	rm -f $(DESTDIR)$(iconsdir)/symbolic/apps/$(APP_ID)-symbolic.svg
+	for s in $(ICON_SIZES); do \
+		rm -f $(DESTDIR)$(iconsdir)/$${s}x$${s}/apps/$(APP_ID).png; \
+	done
+
+install-gui-check:
+	@sh utils/check_install_gui.sh $(APP_ID) $(WITH_GUI) $(if $(CC),CC="$(CC)")
+
+install: $(TARGET) $(if $(filter 1,$(WITH_GUI)),install-gui)
 	install -d $(DESTDIR)$(bindir)
 	install -m 755 -s $(TARGET) $(DESTDIR)$(bindir)/$(PROG)
 	install -d $(DESTDIR)$(man1dir)
@@ -2176,6 +2340,8 @@ uninstall:
 	fuzz-localvars fuzz-localvars-seed fuzz-localvars-smoke \
 	fuzz-compile-parse fuzz-compile-parse-seed fuzz-compile-parse-smoke \
 	fuzz-frames fuzz-frames-seed fuzz-frames-smoke \
+	fuzz-vtgrid fuzz-vtgrid-seed fuzz-vtgrid-smoke \
 	fuzz-dap-dispatch fuzz-dap-dispatch-seed fuzz-dap-dispatch-smoke \
 	fuzz-seed fuzz-smoke \
+	gui-portable gui-data gui-icons gui-icons-check install-gui uninstall-gui install-gui-check \
 	deb release install uninstall

@@ -22,6 +22,8 @@
 #include "async.h"
 #include "compile.h"
 #include "def.h"
+#include "frontend.h"
+#include "frontend_sync.h"
 #include "keyevent.h"
 #include "mouse.h"
 #include "paste.h"
@@ -223,6 +225,19 @@ static struct key_event lookup_meta_key(char byte)
 	return (struct key_event) { 0, 0 };
 }
 
+/* Hand the line discipline back; kg -G never took one. */
+static void restore_terminal_mode(int fd)
+{
+	if (kg_frontend_active()) {
+		return;
+	}
+#ifdef _WIN32
+	kg_console_disable();
+#else
+	tcsetattr(fd, TCSAFLUSH, &orig_termios);
+#endif
+}
+
 void disable_raw_mode(int fd)
 {
 	free(pending_input);
@@ -250,11 +265,7 @@ void disable_raw_mode(int fd)
 #endif
 	/* Don't even check the return value as it's too late. */
 	if (editor.rawmode) {
-#ifdef _WIN32
-		kg_console_disable();
-#else
-		tcsetattr(fd, TCSAFLUSH, &orig_termios);
-#endif
+		restore_terminal_mode(fd);
 		editor.rawmode = 0;
 	}
 }
@@ -291,10 +302,45 @@ static int reserve_pending_input(void)
 }
 #endif
 
-static int read_input_byte(int fd, unsigned char *byte)
+/* Set while parse_escape() runs in frontend mode: a pipe has no VTIME, so
+ * every byte after the ESC waits for at most the window a terminal's
+ * VMIN=0/VTIME=1 read gives, and a lull ends the sequence as bare ESC. */
+static bool escape_timed;
+/* Bytes poll() has already promised while escape_timed: one wait per
+ * batch rather than per byte, so an 8 MiB OSC 52 or paste does not cost
+ * two system calls a byte. */
+static int timed_ready;
+
+/* The read(2) under read_input_byte().  Under kg -G a pipe has no VTIME,
+ * so inside an escape sequence this waits at most the terminal's window
+ * and answers 0 on a lull; outside one, a zero read is end of input and
+ * is reported as a failed read (-1, not EINTR), which read_key_byte()
+ * takes as the end of the session whether or not the loop is idling --
+ * a prompt (idle == 0) would otherwise spin on it forever. */
+static int read_fd_byte(int fd, unsigned char *byte)
 {
 	int nread;
 
+	if (escape_timed && timed_ready == 0) {
+		timed_ready
+		    = kg_frontend_bytes_ready(fd, KG_FRONTEND_ESC_WAIT_MS);
+		if (timed_ready == 0) {
+			return 0;
+		}
+	}
+	if (escape_timed) {
+		timed_ready--;
+	}
+	nread = (int)read(fd, byte, 1);
+	if (nread == 0 && kg_frontend_active() && !escape_timed) {
+		errno = EPIPE;
+		return -1;
+	}
+	return nread;
+}
+
+static int read_input_byte(int fd, unsigned char *byte)
+{
 	if (pushback_byte_slot >= 0) {
 		*byte = (unsigned char)pushback_byte_slot;
 		pushback_byte_slot = -1;
@@ -311,8 +357,7 @@ static int read_input_byte(int fd, unsigned char *byte)
 		}
 		return 1;
 	}
-	nread = read(fd, byte, 1);
-	return nread;
+	return read_fd_byte(fd, byte);
 }
 
 /* More queued input than a burst of keystrokes could produce — i.e. a
@@ -426,6 +471,24 @@ void editor_at_exit(void)
 	disable_raw_mode(STDIN_FILENO);
 }
 
+#ifndef KG_FUZZ
+/* "Raw mode" under kg -G: stdin and stdout are pipes, so there is no line
+ * discipline to change and no console mode to set -- only the requests a
+ * terminal would be asked for.  They are made unconditionally: a
+ * desktop-launched kg-gui has no $TERM for the usual gates to consult. */
+static int enter_frontend_raw_mode(void)
+{
+	if (editor.rawmode) {
+		return 0;
+	}
+	atexit(editor_at_exit);
+	editor.rawmode = 1;
+	kg_mouse_start();
+	kg_bracketed_paste_start();
+	return 0;
+}
+#endif
+
 /* Raw mode: 1960 magic shit. */
 int enable_raw_mode(int fd)
 {
@@ -434,6 +497,9 @@ int enable_raw_mode(int fd)
 	editor.rawmode = 1;
 	return 0;
 #else
+	if (kg_frontend_active()) {
+		return enter_frontend_raw_mode();
+	}
 #ifdef _WIN32
 	(void)fd;
 	if (editor.rawmode) {
@@ -688,12 +754,13 @@ static struct key_event parse_bracketed_paste(int fd)
 	return (struct key_event) { KEY_BASE_PASTE, 0 };
 }
 
-/* The longest sequence accepted below is ESC [ 24 ; 8 ~ (7 bytes).
- * Sixteen is a fixed nine-byte margin for terminal variants while still
- * putting a hard bound on hostile or truncated input.  The collector stops
- * at the bound without reading byte 17, so a following key stays queued. */
-#define KEY_ESCAPE_BYTES_MAX 16
-#define KEY_ESCAPE_PARAM_MAX 2
+/* The longest key sequence accepted below is ESC [ 24 ; 8 ~ (7 bytes); the
+ * longest report is kg -G's ESC [ 8 ; 10000 ; 10000 t (17).  Twenty-four
+ * is a margin for terminal variants while still putting a hard bound on
+ * hostile or truncated input.  The collector stops at the bound without
+ * reading the byte after it, so a following key stays queued. */
+#define KEY_ESCAPE_BYTES_MAX 24
+#define KEY_ESCAPE_PARAM_MAX 3
 
 struct escape_params {
 	unsigned value[KEY_ESCAPE_PARAM_MAX];
@@ -912,18 +979,130 @@ static struct key_event decode_ss3_key(
 	return decode_final_key(final_byte, params, 1, 0);
 }
 
+/* A size report from kg-gui, "CSI 8 ; rows ; cols t" (xterm's reply to
+ * CSI 18 t), parked here for the reader to apply: it is not a key, so it
+ * must never reach a macro or a prompt as one. */
+static struct {
+	int rows;
+	int cols;
+	bool pending;
+} size_report;
+
+static bool note_size_report(const struct escape_params *params)
+{
+	unsigned rows = params->value[1];
+	unsigned cols = params->value[2];
+
+	if (!kg_frontend_active() || params->count != 3 || params->value[0] != 8
+	    || (params->present & 6) != 6) {
+		return false;
+	}
+	size_report.rows = (int)(rows > KG_MAX_ROWS ? KG_MAX_ROWS + 1 : rows);
+	size_report.cols = (int)(cols > KG_MAX_COLS ? KG_MAX_COLS + 1 : cols);
+	size_report.pending = true;
+	return true;
+}
+
+static void apply_window_size(int rows, int cols);
+
+/* An OSC string from kg-gui (the clipboard), parked like the size report
+ * for the same reason.  `len` counts the bytes between the introducer and
+ * the terminator. */
+static struct {
+	char *data; /* NULL for a string dropped as oversize */
+	size_t len;
+	bool pending;
+} osc_report;
+
+/* Hand a parked OSC string to the frontend and free it.  True when there
+ * was one. */
+static bool take_osc_report(void)
+{
+	if (!osc_report.pending) {
+		return false;
+	}
+	if (osc_report.data) {
+		kg_frontend_osc_in(osc_report.data, osc_report.len);
+	}
+	free(osc_report.data);
+	osc_report.data = NULL;
+	osc_report.len = 0;
+	osc_report.pending = false;
+	return true;
+}
+
+/* ESC ] already consumed: collect the string up to BEL or ESC \.  Past
+ * KG_FRONTEND_OSC_MAX the rest is read and dropped, so an oversized
+ * string cannot leave its tail behind to be typed into a buffer. */
+static struct key_event parse_osc(int fd)
+{
+	size_t len = 0, cap = 0;
+	bool overflow = false;
+	char *buf = NULL;
+	unsigned char c;
+
+	while (read_input_byte(fd, &c) == 1 && c != CTRL_G) {
+		if (c == ESC) {
+			if (read_input_byte(fd, &c) == 1 && c != '\\') {
+				pushback_input_byte(c);
+			}
+			break;
+		}
+		overflow = overflow || len >= KG_FRONTEND_OSC_MAX
+		    || !paste_buf_append(&buf, &len, &cap, (char *)&c, 1);
+	}
+	if (overflow) {
+		free(buf);
+		buf = NULL;
+	}
+	osc_report.data = buf;
+	osc_report.len = len;
+	osc_report.pending = true;
+	return bare_esc();
+}
+
+/* Apply a parked size report.  True when there was one. */
+static bool take_size_report(void)
+{
+	if (!size_report.pending) {
+		return false;
+	}
+	size_report.pending = false;
+	apply_window_size(size_report.rows, size_report.cols);
+	return true;
+}
+
+/* The CSI sequences that are not keys: the bracketed paste start, whose
+ * payload is read here, and kg -G's size report, parked for the reader
+ * and answered as bare ESC.  True when `final_byte` and `params` were
+ * one of them, with the event to hand back in *event. */
+static bool csi_report(int fd, unsigned char final_byte,
+    const struct escape_params *params, struct key_event *event)
+{
+	if (final_byte == '~' && params->count == 1
+	    && params->value[0] == 200) {
+		*event = parse_bracketed_paste(fd);
+		return true;
+	}
+	if (final_byte == 't' && note_size_report(params)) {
+		*event = bare_esc();
+		return true;
+	}
+	return false;
+}
+
 static struct key_event parse_numeric_escape(
     int fd, unsigned char first, unsigned used, int ss3)
 {
 	struct escape_params params = { 0 };
+	struct key_event report;
 	unsigned char final_byte;
 
 	if (!read_escape_params(fd, first, used, &params, &final_byte)) {
 		return bare_esc();
 	}
-	if (!ss3 && final_byte == '~' && params.count == 1
-	    && params.value[0] == 200) {
-		return parse_bracketed_paste(fd);
+	if (!ss3 && csi_report(fd, final_byte, &params, &report)) {
+		return report;
 	}
 	if (ss3) {
 		return decode_ss3_key(final_byte, &params);
@@ -957,7 +1136,7 @@ static struct key_event parse_ss3(int fd)
 }
 
 /* Decode an escape sequence (ESC byte already consumed) into a key_event. */
-static struct key_event parse_escape(int fd)
+static struct key_event parse_escape_untimed(int fd)
 {
 	unsigned char first;
 	struct key_event event;
@@ -990,10 +1169,25 @@ static struct key_event parse_escape(int fd)
 	if (first == '[') {
 		return parse_csi(fd);
 	}
+	if (first == ']' && kg_frontend_active()) {
+		return parse_osc(fd);
+	}
 	if (first == 'O') {
 		return parse_ss3(fd);
 	}
 	return bare_esc();
+}
+
+static struct key_event parse_escape(int fd)
+{
+	struct key_event event;
+
+	escape_timed = kg_frontend_active();
+	timed_ready = 0;
+	event = parse_escape_untimed(fd);
+	escape_timed = false;
+	timed_ready = 0;
+	return event;
 }
 
 enum kg_idle_wake kg_idle_wait(
@@ -1250,6 +1444,44 @@ static int read_key_byte(int fd, int idle)
 	return -1;
 }
 
+/* The byte reader and decoder of read_key_common(), looped so a size
+ * report or clipboard string from kg-gui (neither is a key) is applied
+ * and the read continues -- a macro or a prompt never sees them. */
+static struct key_event read_decoded_event(int fd, int idle, int decode_escapes)
+{
+	struct key_event event;
+	int c;
+
+	for (;;) {
+		c = read_key_byte(fd, idle);
+		if (c < 0) {
+			/* The GUI is gone and `running` is off, but a prompt
+			 * loop only looks at what it reads: C-g is the one
+			 * key every one of them answers by returning. */
+			return kg_frontend_active()
+			    ? key_event_from_byte(CTRL_G)
+			    : (struct key_event) { 0, 0 };
+		}
+		if (decode_escapes && c == ESC) {
+			event = parse_escape(fd);
+			if (take_size_report()) {
+				/* Not a key: resize and keep reading, so a
+				 * macro or a prompt never sees it. */
+				editor_refresh_screen();
+				continue;
+			}
+			if (take_osc_report()) {
+				continue; /* the clipboard, likewise */
+			}
+		} else if (decode_escapes) {
+			event = key_event_from_byte(c);
+		} else {
+			event = (struct key_event) { c, 0 };
+		}
+		return event;
+	}
+}
+
 /* Body shared by the three readers below: replay macro keys, read one
  * byte, optionally decode it (a bare byte through key_event_from_byte(),
  * an escape sequence through parse_escape()), and record the result for
@@ -1267,7 +1499,6 @@ static int read_key_byte(int fd, int idle)
 static struct key_event read_key_common(int fd, int idle, int decode_escapes)
 {
 	struct key_event event;
-	int c;
 
 	if (unread_key_slot >= 0) {
 		int raw = unread_key_slot;
@@ -1280,18 +1511,7 @@ static struct key_event read_key_common(int fd, int idle, int decode_escapes)
 		return event;
 	}
 
-	c = read_key_byte(fd, idle);
-	if (c < 0) {
-		return (struct key_event) { 0, 0 };
-	}
-
-	if (decode_escapes && c == ESC) {
-		event = parse_escape(fd);
-	} else if (decode_escapes) {
-		event = key_event_from_byte(c);
-	} else {
-		event = (struct key_event) { c, 0 };
-	}
+	event = read_decoded_event(fd, idle, decode_escapes);
 	macro_on_key(event);
 	return event;
 }
@@ -1610,6 +1830,14 @@ restore:
 
 void update_window_size(void)
 {
+	if (kg_frontend_active()) {
+		/* No ioctl, no cursor report: the layout starts at 24x80 and
+		 * kg-gui's size report (editor_frontend_await_size()) or a
+		 * later resize replaces it.  Called once, from init_editor():
+		 * a resize arrives in band, never as SIGWINCH. */
+		apply_window_size(24, 80);
+		return;
+	}
 #ifdef KG_FUZZ
 	apply_window_size(24, 80);
 	return;
@@ -1680,6 +1908,11 @@ int editor_process_pending_signals(void)
  * re-enable raw mode and redraw when resumed with fg. */
 void editor_suspend(void)
 {
+	if (kg_frontend_active()) {
+		editor_set_status_message(
+		    "Cannot suspend: this is a GUI frame");
+		return;
+	}
 #ifdef KG_FUZZ
 	return;
 #elif defined(_WIN32)
@@ -1700,4 +1933,24 @@ void editor_suspend(void)
 	update_window_size();
 	editor_refresh_screen();
 #endif
+}
+
+void editor_frontend_await_size(int fd)
+{
+	unsigned char byte;
+
+	if (!kg_frontend_active()
+	    || kg_frontend_bytes_ready(fd, KG_FRONTEND_SIZE_WAIT_MS) == 0
+	    || read_input_byte(fd, &byte) != 1) {
+		return;
+	}
+	if (byte != ESC) {
+		pushback_input_byte(byte);
+		return;
+	}
+	/* Whatever follows the ESC is decoded like any other escape; only a
+	 * size report is acted on here, anything else is a key typed before
+	 * the first frame and is dropped as bare ESC would be. */
+	(void)parse_escape(fd);
+	(void)take_size_report();
 }

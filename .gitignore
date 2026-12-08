@@ -1,4 +1,7 @@
 *~
+gui/.gen/
+gui/kg-gui
+test/fuzz_vtgrid
 *.o
 *.gcda
 *.gcno

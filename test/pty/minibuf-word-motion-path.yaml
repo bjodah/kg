@@ -9,13 +9,13 @@ initial: ""
 keys:
   - M-1
   - M-!
-  - "echo /some/lengthy/path"
+  - "printf /some/lengthy/path"
   - M-b
   - M-b
   - "MID/"
   - C-a
   - M-f
-  - " -n"
+  - " --"
   - RET
 expected_saved_any:
   - "/some/MID/lengthy/path"

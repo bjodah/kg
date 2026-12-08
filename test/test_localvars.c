@@ -855,10 +855,21 @@ static void rmtree_dl(const char *path)
 	rmdir(path);
 }
 
+/* mkdtemp() under its real name: dirlocals_find() reports resolved paths,
+ * and /tmp is a symlink on macOS. */
+static char *dl_mkroot(char *tmpl, char *out)
+{
+	if (!mkdtemp(tmpl)) {
+		return NULL;
+	}
+	return realpath(tmpl, out);
+}
+
 static void test_dl_find_root_level(void)
 {
 	char tmpl[] = "/tmp/kg-dl-XXXXXX";
-	char *root = mkdtemp(tmpl);
+	char rootbuf[PATH_MAX];
+	char *root = dl_mkroot(tmpl, rootbuf);
 	char scratch[256];
 	char src_path[512];
 	char dl_path[1024];
@@ -901,7 +912,8 @@ static void test_dl_find_root_level(void)
 static void test_dl_find_nearest_wins(void)
 {
 	char tmpl[] = "/tmp/kg-dl-XXXXXX";
-	char *root = mkdtemp(tmpl);
+	char rootbuf[PATH_MAX];
+	char *root = dl_mkroot(tmpl, rootbuf);
 	char scratch[256];
 	char src_path[512];
 	char root_dl[1024];
@@ -1525,7 +1537,8 @@ static void test_merge_new_fields(void)
 static void test_dl_find_four_deep(void)
 {
 	char tmpl[] = "/tmp/kg-dl-XXXXXX";
-	char *root = mkdtemp(tmpl);
+	char rootbuf[PATH_MAX];
+	char *root = dl_mkroot(tmpl, rootbuf);
 	char scratch[256];
 	char deep[1024];
 	char dl_path[1024];
@@ -1568,7 +1581,8 @@ static void test_dl_find_four_deep(void)
 static void test_dl_find_four_deep_nearest_wins(void)
 {
 	char tmpl[] = "/tmp/kg-dl-XXXXXX";
-	char *root = mkdtemp(tmpl);
+	char rootbuf[PATH_MAX];
+	char *root = dl_mkroot(tmpl, rootbuf);
 	char scratch[256];
 	char deep[1024];
 	char mid_dl[1024];

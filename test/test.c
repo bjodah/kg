@@ -5,8 +5,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-void kg_marker_store_free(struct editor_buffer *b) __attribute__((weak));
-void kg_decor_store_free(struct editor_buffer *b) __attribute__((weak));
+/* No-op defaults for binaries that do not link marker.o/decor.o; the real
+ * definitions override them.  A weak *definition* resolves everywhere,
+ * where an undefined weak reference is rejected by Mach-O's ld. */
+void __attribute__((weak)) kg_marker_store_free(struct editor_buffer *b)
+{
+	(void)b;
+}
+
+void __attribute__((weak)) kg_decor_store_free(struct editor_buffer *b)
+{
+	(void)b;
+}
 
 int tests_run = 0;
 int tests_failed = 0;
@@ -43,12 +53,8 @@ void reset_current_buffer(void)
 	struct editor_buffer keep = *b;
 
 	free_all_rows();
-	if (kg_decor_store_free) {
-		kg_decor_store_free(b);
-	}
-	if (kg_marker_store_free) {
-		kg_marker_store_free(b);
-	}
+	kg_decor_store_free(b);
+	kg_marker_store_free(b);
 	memset(b, 0, sizeof(*b));
 	/* A slot holding a buffer has an identity, or no view can attach to
 	 * it: buf_resolve() reads id 0 as "no buffer".  bufmgr.c's counter

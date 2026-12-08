@@ -1356,24 +1356,14 @@ header-check:
 # the checked-in sources, not the object dir.
 lisp-include-check:
 	@bad=$$(grep -l '#include.*fe\.h' src/*.c src/*.h 2>/dev/null | \
-		while read f; do \
-			case "$$f" in \
-				src/lisp_*.c | src/lisp_internal.h) ;; \
-				*) echo "$$f" ;; \
-			esac; \
-		done || true); \
+		grep -vE '^src/(lisp_.*\.c|lisp_internal\.h)$$' || true); \
 	if [ -n "$$bad" ]; then \
 		echo "lisp-include-check: fe.h reached outside the Lisp adapter:" >&2; \
 		echo "$$bad" | sed 's/^/  /' >&2; \
 		exit 1; \
 	fi; \
 	bad=$$(grep -l '#include.*lisp_internal\.h' src/*.c src/*.h 2>/dev/null | \
-		while read f; do \
-			case "$$f" in \
-				src/lisp_*.c) ;; \
-				*) echo "$$f" ;; \
-			esac; \
-		done || true); \
+		grep -vE '^src/lisp_.*\.c$$' || true); \
 	if [ -n "$$bad" ]; then \
 		echo "lisp-include-check: lisp_internal.h reached outside src/lisp_*.c:" >&2; \
 		echo "$$bad" | sed 's/^/  /' >&2; \

@@ -1251,6 +1251,10 @@ int main(void)
 		fprintf(stderr, "test_dap_ui: no temporary directory\n");
 		return 1;
 	}
+	/* /tmp is a symlink on macOS; the adapter reports resolved paths. */
+	if (realpath(tmpdir, resolved) && strlen(resolved) < sizeof(tmpdir)) {
+		strcpy(tmpdir, resolved);
+	}
 	if (!realpath("test/fake_dap_adapter.py", resolved)
 	    || strlen(resolved) >= sizeof(script_path)) {
 		fprintf(stderr, "test_dap_ui: run me from the repo root\n");

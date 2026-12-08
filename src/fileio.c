@@ -54,10 +54,17 @@ static void file_identity_from_stat(
 	id->mtime_nsec = 0;
 	id->ctime_nsec = 0;
 #else
-	id->mtime_sec = (int64_t)st->st_mtim.tv_sec;
-	id->ctime_sec = (int64_t)st->st_ctim.tv_sec;
-	id->mtime_nsec = (uint32_t)st->st_mtim.tv_nsec;
-	id->ctime_nsec = (uint32_t)st->st_ctim.tv_nsec;
+#ifdef __APPLE__
+#define KG_ST_MTIM st_mtimespec
+#define KG_ST_CTIM st_ctimespec
+#else
+#define KG_ST_MTIM st_mtim
+#define KG_ST_CTIM st_ctim
+#endif
+	id->mtime_sec = (int64_t)st->KG_ST_MTIM.tv_sec;
+	id->ctime_sec = (int64_t)st->KG_ST_CTIM.tv_sec;
+	id->mtime_nsec = (uint32_t)st->KG_ST_MTIM.tv_nsec;
+	id->ctime_nsec = (uint32_t)st->KG_ST_CTIM.tv_nsec;
 #endif
 }
 

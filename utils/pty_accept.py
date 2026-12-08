@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 
+from __future__ import annotations
+
 import argparse
 import difflib
+import errno
 import functools
 import io
 import json
@@ -21,6 +24,12 @@ from pathlib import Path
 import pexpect
 import yaml
 
+
+# A case's directory must be spelled the way the file system resolves it:
+# kg opens files by path string and C-x C-f's prefill is a realpath, while
+# macOS's $TMPDIR (/var/folders/...) is a symlink (/private/var/...), which
+# made one file two buffers and left the exit waiting on a save prompt.
+tempfile.tempdir = os.path.realpath(tempfile.gettempdir())
 
 DEFAULT_TRAILER = ["C-x", "C-s", "C-x", "C-c"]
 DEFAULT_DIMENSIONS = (24, 80)
@@ -542,6 +551,26 @@ def send_token_pexpect(child: pexpect.spawn, token: str) -> None:
 		drain_pexpect(child)
 
 
+def send_token_alive(child: pexpect.spawn, token: str) -> bool:
+	"""Send `token`; False when kg is gone and the input has ended.
+
+	A trailer key can follow the key that made kg exit.  Linux accepts a
+	write to a pty whose slave closed; macOS fails it with EIO.  Only that
+	error from a child that has really exited counts as end of input."""
+	try:
+		send_token_pexpect(child, token)
+	except OSError as exc:
+		if exc.errno != errno.EIO:
+			raise
+		deadline = time.monotonic() + 1.0
+		while child.isalive():
+			if time.monotonic() >= deadline:
+				raise
+			time.sleep(0.01)
+		return False
+	return True
+
+
 def tmux_token_hex(token: str) -> tuple[str, ...]:
 	# Preserve the documented backend restriction even though -H could send
 	# arbitrary bytes: BYTE= fixtures intentionally exercise pexpect's raw
@@ -990,7 +1019,8 @@ def run_editor_pexpect(argv: list[str], filename: str, initial: str, keys: list[
 				if settle is not None:
 					wait_change_pexpect(child, settle[0])
 					continue
-				send_token_pexpect(child, token)
+				if not send_token_alive(child, token):
+					break
 				time.sleep(key_delay)
 				drain_pexpect(child)
 			child.expect(pexpect.EOF, timeout=timeout)

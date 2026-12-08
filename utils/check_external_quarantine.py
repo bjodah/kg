@@ -28,8 +28,12 @@ is for.
 
 import re
 import sys
-import tomllib
 from pathlib import Path
+
+try:
+	import tomllib
+except ModuleNotFoundError:	# Python < 3.11: only the table names are read
+	tomllib = None
 
 ROOT = Path(__file__).resolve().parent.parent
 LEDGER = ROOT / "external" / "provenance-ledger.toml"
@@ -47,8 +51,12 @@ def main():
 	external = ROOT / "external"
 	if not LEDGER.is_file():
 		return fail(f"missing ledger: {LEDGER.relative_to(ROOT)}")
-	with open(LEDGER, "rb") as fp:
-		ledger = tomllib.load(fp)
+	if tomllib is not None:
+		with open(LEDGER, "rb") as fp:
+			ledger = tomllib.load(fp)
+	else:
+		ledger = dict.fromkeys(re.findall(
+			r"^\[([A-Za-z0-9_-]+)[\].]", LEDGER.read_text(), re.M))
 	subdirs = sorted(p.name for p in external.iterdir() if p.is_dir())
 	for name in subdirs:
 		if name not in ledger:

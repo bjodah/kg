@@ -38,7 +38,7 @@ static void sync_clipboard(void)
 	if (len == 0 || clipboard_inhibited()) {
 		return;
 	}
-	msg = malloc(sizeof(head) + 4 * ((len + 2) / 3) + 2);
+	msg = malloc(sizeof(head) - 1 + KG_B64_ENCODED_LEN(len) + 2);
 	if (!msg) {
 		return;
 	}
@@ -105,6 +105,19 @@ void kg_frontend_sync(void)
 	sync_title();
 }
 
+static void apply_clipboard_in(const unsigned char *bytes, long n)
+{
+	if (n <= 0 || (size_t)n > KG_KILL_RING_MAX_BYTES) {
+		return;
+	}
+	if ((size_t)n != kill_ring_get_len()
+	    || memcmp(bytes, kill_ring_get(), (size_t)n) != 0) {
+		kill_ring_set((const char *)bytes, (size_t)n);
+	}
+	/* The ring and the clipboard now agree: do not echo it back out. */
+	synced_generation = killring.generation;
+}
+
 void kg_frontend_osc_in(const char *payload, size_t len)
 {
 	unsigned char *bytes;
@@ -121,13 +134,6 @@ void kg_frontend_osc_in(const char *payload, size_t len)
 		return;
 	}
 	n = kg_b64_decode(payload, len, bytes);
-	if (n > 0
-	    && ((size_t)n != kill_ring_get_len()
-		|| memcmp(bytes, kill_ring_get(), (size_t)n) != 0)) {
-		kill_ring_set((const char *)bytes, (size_t)n);
-	}
-	/* Whatever happened, the ring and the clipboard now agree: do not
-	 * write the clipboard back to itself. */
-	synced_generation = killring.generation;
+	apply_clipboard_in(bytes, n);
 	free(bytes);
 }

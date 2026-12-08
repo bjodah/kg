@@ -80,6 +80,7 @@ struct vt_grid {
 	bool private_mode; /* CSI ? */
 	bool csi_bad; /* intermediate bytes, too many parameters */
 	uint32_t pending_cp; /* UTF-8 in progress */
+	uint32_t pending_min; /* lowest non-overlong scalar for pending_need */
 	int pending_need;
 
 	char *osc; /* OSC accumulator */

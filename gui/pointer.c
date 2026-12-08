@@ -22,6 +22,11 @@ void gui_mouse_cell(double px, double py, double cell_w, double cell_h,
 	*row = clamp_cell(py, cell_h, rows);
 }
 
+static size_t bounded_len(int n)
+{
+	return n > 0 && n < GUI_MOUSE_BYTES_MAX ? (size_t)n : 0;
+}
+
 size_t gui_mouse_encode(enum gui_mouse_event event, int button, unsigned mods,
     int col, int row, char *out)
 {
@@ -34,5 +39,5 @@ size_t gui_mouse_encode(enum gui_mouse_event event, int button, unsigned mods,
 	code += event == GUI_MOUSE_MOTION ? 32 : 0;
 	n = snprintf(out, GUI_MOUSE_BYTES_MAX, "\x1b[<%d;%d;%d%c", code, col,
 	    row, event == GUI_MOUSE_RELEASE ? 'm' : 'M');
-	return n > 0 ? (size_t)n : 0;
+	return bounded_len(n);
 }

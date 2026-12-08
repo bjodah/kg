@@ -247,11 +247,17 @@ static void put_combining(struct vt_grid *g, uint32_t cp)
 	}
 }
 
+static bool valid_scalar(uint32_t cp)
+{
+	return cp >= 0x20 && cp != 0x7F && !(cp >= 0x80 && cp <= 0x9F)
+	    && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF);
+}
+
 static void print_cp(struct vt_grid *g, uint32_t cp)
 {
 	int width;
 
-	if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+	if (!valid_scalar(cp)) {
 		cp = CP_REPLACEMENT;
 	}
 	width = kg_codepoint_width(cp);
@@ -264,33 +270,51 @@ static void print_cp(struct vt_grid *g, uint32_t cp)
 
 /* ---- UTF-8 ------------------------------------------------------------- */
 
+static void flush_utf8(struct vt_grid *g)
+{
+	if (g->pending_need > 0) {
+		g->pending_need = 0;
+		print_cp(g, CP_REPLACEMENT);
+	}
+}
+
+static void utf8_lead(struct vt_grid *g, unsigned char b)
+{
+	if (b < 0x80) {
+		print_cp(g, b);
+	} else if (b >= 0xF0 && b <= 0xF4) {
+		g->pending_cp = b & 0x07;
+		g->pending_min = 0x10000;
+		g->pending_need = 3;
+	} else if (b >= 0xE0 && b < 0xF0) {
+		g->pending_cp = b & 0x0F;
+		g->pending_min = 0x800;
+		g->pending_need = 2;
+	} else if (b >= 0xC2 && b < 0xE0) {
+		g->pending_cp = b & 0x1F;
+		g->pending_min = 0x80;
+		g->pending_need = 1;
+	} else {
+		print_cp(g, CP_REPLACEMENT);
+	}
+}
+
 static void utf8_byte(struct vt_grid *g, unsigned char b)
 {
 	if (g->pending_need > 0) {
 		if ((b & 0xC0) == 0x80) {
 			g->pending_cp = (g->pending_cp << 6) | (b & 0x3F);
 			if (--g->pending_need == 0) {
-				print_cp(g, g->pending_cp);
+				print_cp(g,
+				    g->pending_cp < g->pending_min
+					? CP_REPLACEMENT
+					: g->pending_cp);
 			}
 			return;
 		}
-		g->pending_need = 0;
-		print_cp(g, CP_REPLACEMENT);
+		flush_utf8(g);
 	}
-	if (b < 0x80) {
-		print_cp(g, b);
-	} else if (b >= 0xF0 && b < 0xF8) {
-		g->pending_cp = b & 0x07;
-		g->pending_need = 3;
-	} else if (b >= 0xE0 && b < 0xF0) {
-		g->pending_cp = b & 0x0F;
-		g->pending_need = 2;
-	} else if (b >= 0xC2 && b < 0xE0) {
-		g->pending_cp = b & 0x1F;
-		g->pending_need = 1;
-	} else {
-		print_cp(g, CP_REPLACEMENT);
-	}
+	utf8_lead(g, b);
 }
 
 /* ---- erase and cursor -------------------------------------------------- */
@@ -337,6 +361,13 @@ static void display_span(
 	}
 }
 
+static void erase_span(struct vt_grid *g, int row, int from, int to)
+{
+	if (from < to) {
+		erase_cells(g, row, from, to);
+	}
+}
+
 /* ED: 0 = cursor to end, 1 = start to cursor, 2 = everything. */
 static void erase_display(struct vt_grid *g, unsigned mode)
 {
@@ -348,7 +379,7 @@ static void erase_display(struct vt_grid *g, unsigned mode)
 	}
 	for (row = 0; row < g->rows; row++) {
 		display_span(g, row, mode, &from, &to);
-		erase_cells(g, row, from, to);
+		erase_span(g, row, from, to);
 	}
 }
 
@@ -509,7 +540,7 @@ static void csi_param_byte(struct vt_grid *g, unsigned char b)
 		g->private_mode = true;
 	} else if (b == ';') {
 		if (g->nparams == 0) {
-			g->nparams = 1;
+			g->params[g->nparams++] = 0;
 		}
 		if (g->nparams >= VT_PARAMS_MAX) {
 			g->csi_bad = true;
@@ -530,6 +561,15 @@ static void csi_param_byte(struct vt_grid *g, unsigned char b)
 	}
 }
 
+static void csi_abort(struct vt_grid *g, unsigned char b)
+{
+	g->unknown++;
+	reset_state(g);
+	if (b == ESC_BYTE) {
+		g->state = VT_ESC;
+	}
+}
+
 static void csi_byte(struct vt_grid *g, unsigned char b)
 {
 	if (b >= 0x40 && b <= 0x7e) {
@@ -540,8 +580,7 @@ static void csi_byte(struct vt_grid *g, unsigned char b)
 	} else if (b >= 0x20 && b <= 0x2f) {
 		g->csi_bad = true; /* intermediate bytes: nothing kg sends */
 	} else {
-		g->unknown++;
-		reset_state(g);
+		csi_abort(g, b);
 	}
 }
 
@@ -636,10 +675,22 @@ static void osc_dispatch(struct vt_grid *g)
 	}
 }
 
+/* Release an oversize OSC accumulator (after a multi-megabyte OSC 52)
+ * while keeping normal title-sized buffers allocation-free. */
+static void osc_shrink(struct vt_grid *g)
+{
+	if (g->osc_cap > 65536) {
+		free(g->osc);
+		g->osc = NULL;
+		g->osc_cap = 0;
+	}
+}
+
 static void osc_done(struct vt_grid *g)
 {
 	osc_dispatch(g);
 	reset_state(g);
+	osc_shrink(g);
 }
 
 /* ---- the state machine ------------------------------------------------- */
@@ -660,12 +711,10 @@ static void control_byte(struct vt_grid *g, unsigned char b)
 static void ground_byte(struct vt_grid *g, unsigned char b)
 {
 	if (b == ESC_BYTE) {
-		if (g->pending_need > 0) {
-			g->pending_need = 0;
-			print_cp(g, CP_REPLACEMENT);
-		}
+		flush_utf8(g);
 		g->state = VT_ESC;
 	} else if (b < 0x20 || b == 0x7f) {
+		flush_utf8(g);
 		control_byte(g, b);
 	} else {
 		utf8_byte(g, b);

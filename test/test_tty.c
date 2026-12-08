@@ -814,6 +814,8 @@ static void test_gui_keys_refuse_what_a_terminal_cannot_send(void)
 		{ GUI_KEY_NONE, ']', GUI_MOD_ALT }, /* bare ESC ] is OSC */
 		{ GUI_KEY_NONE, 0, 0 },
 		{ GUI_KEY_NONE, 0x1b, 0 },
+		{ GUI_KEY_NONE, 0xD800, 0 },
+		{ GUI_KEY_NONE, 0xDFFF, 0 },
 	};
 	size_t i;
 
@@ -965,6 +967,41 @@ static void test_frontend_oversize_osc_is_dropped_whole(void)
 	free(buf);
 }
 
+/* An OSC cut off by EOF or aborted by ESC + non-'\' is discarded rather
+ * than handed to the clipboard as a truncated payload. */
+static void test_frontend_unterminated_osc_is_dropped(void)
+{
+	static const char aborted[] = "\x1b]52;c;aGk=\x1bx";
+	static const char eof_osc[] = "\x1b]52;c;aGk=";
+	struct key_event got;
+	int fds[2];
+
+	osc_seen_count = 0;
+	if (pipe(fds) != 0) {
+		CHECK(!"pipe failed");
+		return;
+	}
+	running = 1;
+	CHECK(write(fds[1], aborted, sizeof(aborted) - 1) > 0);
+	close(fds[1]);
+	got = editor_read_key(fds[0]);
+	CHECK(KEY_IS(got, 'x', 0));
+	CHECK(osc_seen_count == 0);
+	close(fds[0]);
+
+	if (pipe(fds) != 0) {
+		CHECK(!"pipe failed");
+		return;
+	}
+	running = 1;
+	CHECK(write(fds[1], eof_osc, sizeof(eof_osc) - 1) > 0);
+	close(fds[1]);
+	got = editor_read_key(fds[0]);
+	CHECK(!running && KEY_IS(got, 'g', KEY_MOD_CTRL));
+	CHECK(osc_seen_count == 0);
+	close(fds[0]);
+}
+
 int main(void)
 {
 	RUN(test_sigwinch_handling);
@@ -991,5 +1028,6 @@ int main(void)
 	RUN(test_frontend_size_report_is_not_a_key);
 	RUN(test_frontend_osc_52_reaches_the_frontend);
 	RUN(test_frontend_oversize_osc_is_dropped_whole);
+	RUN(test_frontend_unterminated_osc_is_dropped);
 	return test_summary();
 }

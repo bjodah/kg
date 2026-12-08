@@ -229,7 +229,9 @@ static void test_resize_and_dirty(void)
 
 static void test_invalid_utf8_is_replaced(void)
 {
-	fresh(1, 8);
+	const struct vt_cell *c;
+
+	fresh(2, 8);
 	feed("\xff"
 	     "a\xe4\xb8"
 	     "b");
@@ -237,6 +239,40 @@ static void test_invalid_utf8_is_replaced(void)
 	    "\xef\xbf\xbd"
 	    "a\xef\xbf\xbd"
 	    "b"));
+	/* Overlong NUL / C1 controls must not sneak into cell clusters. */
+	fresh(2, 8);
+	feed("\x1b[1;1Hx\xe0\x80\x80\xf0\x80\x80\x80\xc2\x9b");
+	c = vt_grid_cell(&g, 0, 0);
+	CHECK(c->len == 1 && c->text[0] == 'x');
+	CHECK(row_is(0, "x\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"));
+	/* Incomplete UTF-8 flushes before a control byte. */
+	fresh(2, 8);
+	feed("a\xe4\xb8\nb");
+	CHECK(row_is(0, "a\xef\xbf\xbd"));
+	CHECK(vt_grid_cell(&g, 1, 2)->text[0] == 'b');
+}
+
+static void test_csi_omitted_first_param_and_recovery(void)
+{
+	const struct vt_cell *c;
+
+	fresh(4, 8);
+	/* Leading ';' must default param 0 to 0 (row 1), not reuse the
+	 * previous CSI's param 0 (row 3). */
+	feed("\x1b[3;4H\x1b[;2Hx");
+	CHECK(row_is(0, " x") && row_is(2, ""));
+	/* Same for SGR: ESC[31m followed by ESC[;1m resets fg via 0. */
+	feed("\x1b[31m\x1b[;1my");
+	c = vt_grid_cell(&g, 0, 2);
+	CHECK(c->fg == 0 && c->attrs == VT_BOLD);
+	/* ESC inside a broken CSI starts the next escape sequence instead of
+	 * printing its body onto the grid. */
+	feed("\x1b[1\x1b[2;1Hz");
+	CHECK(row_is(1, "z") && g.unknown == 1);
+	/* ED 0 must not dirty untouched rows above the cursor. */
+	vt_grid_clear_dirty(&g);
+	feed("\x1b[3;1H\x1b[0J");
+	CHECK(!g.dirty[0] && !g.dirty[1] && g.dirty[2] && g.dirty[3]);
 }
 
 int main(void)
@@ -251,6 +287,7 @@ int main(void)
 	RUN(test_oversize_osc_is_dropped);
 	RUN(test_resize_and_dirty);
 	RUN(test_invalid_utf8_is_replaced);
+	RUN(test_csi_omitted_first_param_and_recovery);
 	vt_grid_free(&g);
 	return test_summary();
 }

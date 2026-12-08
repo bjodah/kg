@@ -26,7 +26,7 @@ int kg_strnlen(const char *text, size_t maxlen)
  * write to a child -- by ending the process (status 0xC0000409) rather than
  * by failing.  What it has no signal for cannot arrive, so ignoring or
  * restoring it is a no-op. */
-void (*kg_signal(int sig, void (*handler)(int)))(int)
+kg_sig_handler kg_signal(int sig, kg_sig_handler handler)
 {
 	switch (sig) {
 	case SIGINT:

@@ -8,6 +8,7 @@
 
 #include <glib-unix.h>
 #include <gtk/gtk.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
 
@@ -58,6 +59,7 @@ struct app {
 	int held; /* button held, or -1 */
 	double acc_x, acc_y; /* scroll accumulators */
 	char *clip_cache; /* last clipboard text exchanged with kg */
+	GCancellable *clip_cancel;
 };
 
 static struct app app = { .held = -1, .scale = 1 };
@@ -274,18 +276,12 @@ static void note_cursor(void)
 	app.cur_vis = g->cursor_visible;
 }
 
-static void render_dirty(void)
+static void paint_dirty_rows(void)
 {
-	cairo_t *cr;
-	PangoLayout *layout;
+	cairo_t *cr = cairo_create(app.back);
+	PangoLayout *layout = pango_cairo_create_layout(cr);
 	int row;
 
-	if (!app.back) {
-		return;
-	}
-	note_cursor();
-	cr = cairo_create(app.back);
-	layout = pango_cairo_create_layout(cr);
 	for (row = 0; row < app.grid.rows; row++) {
 		if (app.grid.dirty[row]) {
 			draw_row(cr, layout, row);
@@ -295,6 +291,18 @@ static void render_dirty(void)
 	cairo_destroy(cr);
 	vt_grid_clear_dirty(&app.grid);
 	gtk_widget_queue_draw(app.area);
+}
+
+static void render_dirty(void)
+{
+	if (!app.back) {
+		return;
+	}
+	note_cursor();
+	if (!vt_grid_any_dirty(&app.grid)) {
+		return;
+	}
+	paint_dirty_rows();
 }
 
 static void draw_func(
@@ -319,6 +327,8 @@ static void mark_all_dirty(void)
 
 static void new_backbuffer(int w, int h)
 {
+	cairo_t *cr;
+
 	if (app.back) {
 		cairo_surface_destroy(app.back);
 	}
@@ -326,6 +336,10 @@ static void new_backbuffer(int w, int h)
 	app.back_h = MAX(h, 1);
 	app.back = cairo_image_surface_create(
 	    CAIRO_FORMAT_ARGB32, app.back_w, app.back_h);
+	cr = cairo_create(app.back);
+	set_rgb(cr, app.cfg.background);
+	cairo_paint(cr);
+	cairo_destroy(cr);
 }
 
 /* ---- frame coalescing and the feed ------------------------------------ */
@@ -366,15 +380,23 @@ static void clipboard_from_kg(void)
 		g_free(app.clip_cache);
 		app.clip_cache = g_strdup((char *)clip);
 	}
-	g_free(clip);
+	free(clip);
+}
+
+static void sync_title(void)
+{
+	if (!app.grid.title_changed) {
+		return;
+	}
+	app.grid.title_changed = false;
+	if (g_utf8_validate(app.grid.title, -1, NULL)) {
+		gtk_window_set_title(GTK_WINDOW(app.win), app.grid.title);
+	}
 }
 
 static void after_feed(void)
 {
-	if (app.grid.title_changed) {
-		app.grid.title_changed = false;
-		gtk_window_set_title(GTK_WINDOW(app.win), app.grid.title);
-	}
+	sync_title();
 	clipboard_from_kg();
 	if (app.grid.in_frame) {
 		if (!app.frame_timer) {
@@ -394,12 +416,15 @@ static void show_banner(void)
 	char text[GUI_CHILD_STDERR_MAX + 160];
 	char exit_line[128];
 	char tail[GUI_CHILD_STDERR_MAX + 1];
+	char *valid;
 
 	gui_child_describe_exit(&app.child, exit_line, sizeof(exit_line));
 	memcpy(tail, app.child.err_tail, app.child.err_len);
 	tail[app.child.err_len] = '\0';
 	snprintf(text, sizeof(text), "kg exited (%s)\n%s", exit_line, tail);
-	gtk_label_set_text(GTK_LABEL(app.banner_label), text);
+	valid = g_utf8_make_valid(text, -1);
+	gtk_label_set_text(GTK_LABEL(app.banner_label), valid);
+	g_free(valid);
 	gtk_widget_set_visible(app.banner, TRUE);
 }
 
@@ -414,6 +439,9 @@ static void drop_source(guint *id)
 static void exited(void)
 {
 	drop_source(&app.exit_timer);
+	cancel_frame_timer();
+	(void)gui_child_pump_stderr(&app.child);
+	drop_source(&app.err_src);
 	app.child_live = false;
 	drop_source(&app.in_src);
 	render_dirty();
@@ -582,13 +610,23 @@ static void relayout(void)
 	render_dirty();
 }
 
+static void update_scale(void)
+{
+	double s = current_scale();
+
+	if (s != app.scale) {
+		app.scale = s;
+		apply_font();
+	}
+}
+
 static void on_resize(GtkDrawingArea *area, int w, int h, gpointer data)
 {
 	(void)area;
 	(void)w;
 	(void)h;
 	(void)data;
-	app.scale = current_scale();
+	update_scale();
 	relayout();
 }
 
@@ -695,20 +733,33 @@ static void send_key(const struct gui_key *key)
 	send_bytes(out, n);
 }
 
+/* Strip ESC bytes from pasted text so clipboard content can never forge
+ * the bracketed-paste end marker (\x1b[201~) and run editor commands. */
+static void send_paste_body(const char *text, size_t len)
+{
+	const char *p = text, *end = text + len;
+
+	while (p < end) {
+		const char *esc = memchr(p, '\x1b', (size_t)(end - p));
+		size_t chunk = esc ? (size_t)(esc - p) : (size_t)(end - p);
+
+		if (chunk > 0) {
+			send_bytes(p, chunk);
+		}
+		p = esc ? esc + 1 : end;
+	}
+}
+
 static void paste_text(const char *text)
 {
 	size_t len = text ? strlen(text) : 0;
 
-	if (len == 0 || len > CLIPBOARD_MAX) {
+	if (!app.grid.paste_on || len == 0 || len > CLIPBOARD_MAX) {
 		return;
 	}
-	if (app.grid.paste_on) {
-		send_bytes("\x1b[200~", 6);
-	}
-	send_bytes(text, len);
-	if (app.grid.paste_on) {
-		send_bytes("\x1b[201~", 6);
-	}
+	send_bytes("\x1b[200~", 6);
+	send_paste_body(text, len);
+	send_bytes("\x1b[201~", 6);
 }
 
 static void paste_ready(GObject *src, GAsyncResult *res, gpointer data)
@@ -723,8 +774,14 @@ static void paste_ready(GObject *src, GAsyncResult *res, gpointer data)
 
 static void request_paste(void)
 {
-	gdk_clipboard_read_text_async(
-	    gtk_widget_get_clipboard(app.area), NULL, paste_ready, NULL);
+	gdk_clipboard_read_text_async(gtk_widget_get_clipboard(app.area),
+	    app.clip_cancel, paste_ready, NULL);
+}
+
+static bool is_paste_chord(guint keyval, GdkModifierType state)
+{
+	return (state & GDK_CONTROL_MASK) && (state & GDK_SHIFT_MASK)
+	    && (keyval == GDK_KEY_V || keyval == GDK_KEY_v);
 }
 
 static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval,
@@ -738,8 +795,11 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval,
 	if (is_modifier_key(keyval)) {
 		return TRUE;
 	}
-	if ((state & GDK_CONTROL_MASK) && (state & GDK_SHIFT_MASK)
-	    && (keyval == GDK_KEY_V || keyval == GDK_KEY_v)) {
+	if (state & (GDK_SUPER_MASK | GDK_HYPER_MASK)) {
+		return FALSE;
+	}
+	app.quit_sent = false;
+	if (is_paste_chord(keyval, state)) {
 		request_paste();
 		return TRUE;
 	}
@@ -780,6 +840,7 @@ static void on_commit(GtkIMContext *im, const char *text, gpointer data)
 {
 	(void)im;
 	(void)data;
+	app.quit_sent = false;
 	send_bytes(text, strlen(text));
 }
 
@@ -952,7 +1013,7 @@ static void on_focus_enter(GtkEventControllerFocus *c, gpointer data)
 	gtk_im_context_focus_in(app.im);
 	if (!gdk_clipboard_is_local(clip)) {
 		gdk_clipboard_read_text_async(
-		    clip, NULL, clipboard_ready, NULL);
+		    clip, app.clip_cancel, clipboard_ready, NULL);
 	}
 }
 
@@ -960,6 +1021,7 @@ static void on_focus_leave(GtkEventControllerFocus *c, gpointer data)
 {
 	(void)c;
 	(void)data;
+	app.held = -1;
 	gtk_im_context_focus_out(app.im);
 }
 
@@ -1048,12 +1110,16 @@ static GtkWidget *make_area(void)
 	return area;
 }
 
-static void activate(GApplication *gapp, gpointer data)
+static void build_window(GApplication *gapp)
 {
 	GtkWidget *overlay = gtk_overlay_new();
 
-	(void)data;
 	load_config();
+	if (vt_grid_init(&app.grid, 24, 80) != 0) {
+		g_printerr("kg-gui: out of memory\n");
+		return;
+	}
+	app.clip_cancel = g_cancellable_new();
 	app.win = gtk_application_window_new(GTK_APPLICATION(gapp));
 	gtk_window_set_title(GTK_WINDOW(app.win), "kg");
 	gtk_window_set_icon_name(GTK_WINDOW(app.win), KG_APP_ID);
@@ -1062,7 +1128,6 @@ static void activate(GApplication *gapp, gpointer data)
 	gtk_overlay_add_overlay(GTK_OVERLAY(overlay), app.banner);
 	gtk_window_set_child(GTK_WINDOW(app.win), overlay);
 	apply_font();
-	vt_grid_init(&app.grid, 24, 80);
 	gtk_window_set_default_size(GTK_WINDOW(app.win),
 	    (int)(80 * app.cell_w / app.scale),
 	    (int)(24 * app.cell_h / app.scale));
@@ -1071,6 +1136,34 @@ static void activate(GApplication *gapp, gpointer data)
 	start_child();
 	gtk_window_present(GTK_WINDOW(app.win));
 	gtk_widget_grab_focus(app.area);
+}
+
+static void activate(GApplication *gapp, gpointer data)
+{
+	(void)data;
+	build_window(gapp);
+}
+
+static void cleanup_app(void)
+{
+	if (app.clip_cancel) {
+		g_cancellable_cancel(app.clip_cancel);
+		g_clear_object(&app.clip_cancel);
+	}
+	stop_child();
+	if (app.back) {
+		cairo_surface_destroy(app.back);
+		app.back = NULL;
+	}
+	if (app.font) {
+		pango_font_description_free(app.font);
+		pango_font_description_free(app.font_bold);
+		app.font = app.font_bold = NULL;
+	}
+	g_clear_object(&app.im);
+	vt_grid_free(&app.grid);
+	g_clear_pointer(&app.clip_cache, g_free);
+	g_clear_pointer(&app.args, g_free);
 }
 
 /* ---- command line ----------------------------------------------------- */
@@ -1129,6 +1222,6 @@ int main(int argc, char **argv)
 	g_signal_connect(gapp, "activate", G_CALLBACK(activate), NULL);
 	status = g_application_run(G_APPLICATION(gapp), 1, prog);
 	g_object_unref(gapp);
-	stop_child();
+	cleanup_app();
 	return status;
 }

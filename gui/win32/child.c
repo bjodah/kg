@@ -5,6 +5,7 @@
 #include "child.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -124,25 +125,42 @@ static size_t quote_arg(const wchar_t *arg, wchar_t *out)
 	return w;
 }
 
-static size_t append_arg(wchar_t *line, size_t w, const char *arg)
+static bool append_arg(wchar_t *line, size_t *w, const char *arg)
 {
 	wchar_t *wide = gui_utf8_to_wide(arg);
-	size_t n = 0;
+	size_t n;
 
 	if (!wide) {
-		return w;
+		return false;
 	}
-	n = quote_arg(wide, line + w);
+	n = quote_arg(wide, line + *w);
 	free(wide);
-	line[w + n] = L' ';
-	return w + n + 1;
+	line[*w + n] = L' ';
+	*w += n + 1;
+	return true;
+}
+
+static bool append_all_args(wchar_t *line, const char *kg, char *const *args)
+{
+	size_t w = 0, i;
+
+	if (!append_arg(line, &w, kg) || !append_arg(line, &w, "-G")) {
+		return false;
+	}
+	for (i = 0; args && args[i]; i++) {
+		if (!append_arg(line, &w, args[i])) {
+			return false;
+		}
+	}
+	line[w - 1] = L'\0';
+	return true;
 }
 
 /* "kg" -G args...: every character can grow to two, plus quotes and the
  * separator. */
 static wchar_t *build_command_line(const char *kg, char *const *args)
 {
-	size_t cap = 2 * strlen(kg) + 16, w = 0, i;
+	size_t cap = 2 * strlen(kg) + 16, i;
 	wchar_t *line;
 
 	for (i = 0; args && args[i]; i++) {
@@ -152,12 +170,10 @@ static wchar_t *build_command_line(const char *kg, char *const *args)
 	if (!line) {
 		return NULL;
 	}
-	w = append_arg(line, w, kg);
-	w = append_arg(line, w, "-G");
-	for (i = 0; args && args[i]; i++) {
-		w = append_arg(line, w, args[i]);
+	if (!append_all_args(line, kg, args)) {
+		free(line);
+		return NULL;
 	}
-	line[w - 1] = L'\0';
 	return line;
 }
 
@@ -236,23 +252,69 @@ void gui_child_ack(struct gui_child *c)
 	LeaveCriticalSection(&c->lock);
 }
 
+static size_t next_cap(size_t cur, size_t need)
+{
+	size_t bigger = cur ? cur : 16384;
+
+	while (bigger < need) {
+		if (bigger > SIZE_MAX / 2) {
+			return need;
+		}
+		bigger *= 2;
+	}
+	return bigger;
+}
+
 static bool grow(char **buf, size_t *cap, size_t need)
 {
-	size_t bigger = *cap ? *cap : 16384;
+	size_t bigger;
 	char *grown;
 
 	if (need <= *cap) {
 		return true;
 	}
-	while (bigger < need) {
-		bigger *= 2;
-	}
+	bigger = next_cap(*cap, need);
 	grown = realloc(*buf, bigger);
 	if (!grown) {
 		return false;
 	}
 	*buf = grown;
 	*cap = bigger;
+	return true;
+}
+
+static void compact_buf(char **buf, size_t *off, size_t *len, size_t *cap)
+{
+	if (*off == *len) {
+		*off = *len = 0;
+		if (*cap > 65536) {
+			free(*buf);
+			*buf = NULL;
+			*cap = 0;
+		}
+		return;
+	}
+	if (*off > 0) {
+		size_t left = *len - *off;
+
+		memmove(*buf, *buf + *off, left);
+		*off = 0;
+		*len = left;
+	}
+}
+
+static bool append_buf(char **buf, size_t *off, size_t *len, size_t *cap,
+    const void *data, size_t n)
+{
+	if (n == 0) {
+		return true;
+	}
+	compact_buf(buf, off, len, cap);
+	if (n > SIZE_MAX - *len || !grow(buf, cap, *len + n)) {
+		return false;
+	}
+	memcpy(*buf + *len, data, n);
+	*len += n;
 	return true;
 }
 
@@ -266,13 +328,9 @@ static bool out_put(struct gui_child *c, const char *data, size_t n)
 		SleepConditionVariableCS(&c->room, &c->lock, INFINITE);
 	}
 	if (!c->stopping) {
-		if (c->out_off == c->out_len) {
-			c->out_off = c->out_len = 0;
-		}
-		ok = grow(&c->out_q, &c->out_cap, c->out_len + n);
+		ok = append_buf(
+		    &c->out_q, &c->out_off, &c->out_len, &c->out_cap, data, n);
 		if (ok) {
-			memcpy(c->out_q + c->out_len, data, n);
-			c->out_len += n;
 			wake_locked(c);
 		}
 	}
@@ -351,16 +409,30 @@ static size_t take_queued(struct gui_child *c, char *slice)
 	return n;
 }
 
+static bool write_all_pipe(HANDLE h, const char *buf, size_t n)
+{
+	size_t off = 0;
+
+	while (off < n) {
+		DWORD done = 0;
+
+		if (!WriteFile(h, buf + off, (DWORD)(n - off), &done, NULL)
+		    || done == 0) {
+			return false;
+		}
+		off += done;
+	}
+	return true;
+}
+
 static DWORD WINAPI in_thread(LPVOID arg)
 {
 	struct gui_child *c = arg;
 	char *slice = malloc(WRITE_SLICE);
 	size_t n;
-	DWORD done;
 
 	while (slice && (n = take_queued(c, slice)) > 0) {
-		if (!WriteFile(c->in_w, slice, (DWORD)n, &done, NULL)
-		    || done != n) {
+		if (!write_all_pipe(c->in_w, slice, n)) {
 			break;
 		}
 	}
@@ -416,20 +488,27 @@ int gui_child_spawn(struct gui_child *c, const char *kg, char *const *args)
 
 /* ---- talking to kg ---------------------------------------------------- */
 
+static bool queue_put_locked(struct gui_child *c, const void *data, size_t n)
+{
+	if (c->in_broken || c->stopping) {
+		return false;
+	}
+	if (!append_buf(&c->queue, &c->queue_off, &c->queue_len, &c->queue_cap,
+		data, n)) {
+		return false;
+	}
+	if (n > 0) {
+		WakeConditionVariable(&c->work);
+	}
+	return true;
+}
+
 int gui_child_write(struct gui_child *c, const void *data, size_t n)
 {
 	bool ok;
 
 	EnterCriticalSection(&c->lock);
-	if (c->queue_off == c->queue_len) {
-		c->queue_off = c->queue_len = 0;
-	}
-	ok = grow(&c->queue, &c->queue_cap, c->queue_len + n);
-	if (ok) {
-		memcpy(c->queue + c->queue_len, data, n);
-		c->queue_len += n;
-		WakeConditionVariable(&c->work);
-	}
+	ok = queue_put_locked(c, data, n);
 	LeaveCriticalSection(&c->lock);
 	return ok ? 0 : -1;
 }
@@ -472,15 +551,26 @@ bool gui_child_pump_stderr(struct gui_child *c)
 	return open;
 }
 
+static size_t copy_err_locked(struct gui_child *c, char *out, size_t size)
+{
+	size_t n;
+
+	if (size == 0) {
+		return 0;
+	}
+	n = c->err_len < size - 1 ? c->err_len : size - 1;
+	memcpy(out, c->err_tail + c->err_len - n, n);
+	out[n] = '\0';
+	return n;
+}
+
 size_t gui_child_copy_err(struct gui_child *c, char *out, size_t size)
 {
 	size_t n;
 
 	EnterCriticalSection(&c->lock);
-	n = c->err_len < size - 1 ? c->err_len : size - 1;
-	memcpy(out, c->err_tail + c->err_len - n, n);
+	n = copy_err_locked(c, out, size);
 	LeaveCriticalSection(&c->lock);
-	out[n] = '\0';
 	return n;
 }
 

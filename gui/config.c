@@ -48,19 +48,24 @@ static void trim(char *s)
 	}
 }
 
+static bool hex6(const char *s)
+{
+	int i;
+
+	for (i = 0; i < 6; i++) {
+		if (!isxdigit((unsigned char)s[i])) {
+			return false;
+		}
+	}
+	return s[6] == '\0';
+}
+
 static int parse_color(const char *text, uint32_t *out)
 {
-	char *end;
-	unsigned long v;
-
-	if (text[0] != '#' || strlen(text) != 7) {
+	if (text[0] != '#' || !hex6(text + 1)) {
 		return -1;
 	}
-	v = strtoul(text + 1, &end, 16);
-	if (*end != '\0' || !isxdigit((unsigned char)text[1])) {
-		return -1;
-	}
-	*out = (uint32_t)v;
+	*out = (uint32_t)strtoul(text + 1, NULL, 16);
 	return 0;
 }
 
@@ -69,7 +74,7 @@ static int parse_size(const char *text, double *out)
 	char *end;
 	double v = strtod(text, &end);
 
-	if (end == text || *end != '\0' || v < 4 || v > 200) {
+	if (end == text || *end != '\0' || !(v >= 4 && v <= 200)) {
 		return -1;
 	}
 	*out = v;
@@ -109,6 +114,15 @@ static int apply_color(struct gui_config *c, const char *key, const char *value)
 	return parse_color(value, slot) == 0 ? 0 : -1;
 }
 
+static int apply_font(struct gui_config *c, const char *value)
+{
+	if (value[0] == '\0') {
+		return -1;
+	}
+	snprintf(c->font, sizeof(c->font), "%s", value);
+	return 0;
+}
+
 static void say(char *err, size_t size, const char *what, const char *key)
 {
 	snprintf(err, size, "%s \"%s\"", what, key);
@@ -140,11 +154,9 @@ int gui_config_parse_line(
 	}
 	trim(key);
 	trim(value);
-	if (strcmp(key, "font") == 0 && value[0] != '\0') {
-		snprintf(c->font, sizeof(c->font), "%s", value);
-		return 0;
-	}
-	if (strcmp(key, "font_size") == 0) {
+	if (strcmp(key, "font") == 0) {
+		rc = apply_font(c, value);
+	} else if (strcmp(key, "font_size") == 0) {
 		rc = parse_size(value, &c->font_size);
 	} else {
 		rc = apply_color(c, key, value);

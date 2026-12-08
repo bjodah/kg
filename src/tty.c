@@ -238,6 +238,8 @@ static void restore_terminal_mode(int fd)
 #endif
 }
 
+static void clear_osc_report(void);
+
 void disable_raw_mode(int fd)
 {
 	free(pending_input);
@@ -247,6 +249,7 @@ void disable_raw_mode(int fd)
 	pending_input_cap = 0;
 	unread_key_slot = -1;
 	pushback_byte_slot = -1;
+	clear_osc_report();
 	/* Give the terminal its mouse back before its line discipline: the
 	 * request is kg's, so kg takes it back on every way out of raw mode
 	 * -- exit(), and the C-z suspend that comes straight back through
@@ -311,6 +314,16 @@ static bool escape_timed;
  * two system calls a byte. */
 static int timed_ready;
 
+static int read_one_byte(int fd, unsigned char *byte)
+{
+	int nread;
+
+	do {
+		nread = (int)read(fd, byte, 1);
+	} while (escape_timed && nread < 0 && errno == EINTR);
+	return nread;
+}
+
 /* The read(2) under read_input_byte().  Under kg -G a pipe has no VTIME,
  * so inside an escape sequence this waits at most the terminal's window
  * and answers 0 on a lull; outside one, a zero read is end of input and
@@ -331,7 +344,7 @@ static int read_fd_byte(int fd, unsigned char *byte)
 	if (escape_timed) {
 		timed_ready--;
 	}
-	nread = (int)read(fd, byte, 1);
+	nread = read_one_byte(fd, byte);
 	if (nread == 0 && kg_frontend_active() && !escape_timed) {
 		errno = EPIPE;
 		return -1;
@@ -1014,6 +1027,14 @@ static struct {
 	bool pending;
 } osc_report;
 
+static void clear_osc_report(void)
+{
+	free(osc_report.data);
+	osc_report.data = NULL;
+	osc_report.len = 0;
+	osc_report.pending = false;
+}
+
 /* Hand a parked OSC string to the frontend and free it.  True when there
  * was one. */
 static bool take_osc_report(void)
@@ -1024,11 +1045,38 @@ static bool take_osc_report(void)
 	if (osc_report.data) {
 		kg_frontend_osc_in(osc_report.data, osc_report.len);
 	}
-	free(osc_report.data);
-	osc_report.data = NULL;
-	osc_report.len = 0;
-	osc_report.pending = false;
+	clear_osc_report();
 	return true;
+}
+
+/* Collect an OSC body up to BEL or ESC \.  True only when properly
+ * terminated and within KG_FRONTEND_OSC_MAX; an incomplete, aborted or
+ * oversized string is discarded rather than handed to the clipboard. */
+static bool collect_osc(int fd, char **buf, size_t *len)
+{
+	size_t cap = 0;
+	bool overflow = false, terminated = false;
+	unsigned char c;
+
+	while (read_input_byte(fd, &c) == 1) {
+		if (c == CTRL_G) {
+			terminated = true;
+			break;
+		}
+		if (c == ESC) {
+			if (read_input_byte(fd, &c) == 1) {
+				if (c == '\\') {
+					terminated = true;
+				} else {
+					pushback_input_byte(c);
+				}
+			}
+			break;
+		}
+		overflow = overflow || *len >= KG_FRONTEND_OSC_MAX
+		    || !paste_buf_append(buf, len, &cap, (char *)&c, 1);
+	}
+	return terminated && !overflow;
 }
 
 /* ESC ] already consumed: collect the string up to BEL or ESC \.  Past
@@ -1036,25 +1084,15 @@ static bool take_osc_report(void)
  * string cannot leave its tail behind to be typed into a buffer. */
 static struct key_event parse_osc(int fd)
 {
-	size_t len = 0, cap = 0;
-	bool overflow = false;
+	size_t len = 0;
 	char *buf = NULL;
-	unsigned char c;
 
-	while (read_input_byte(fd, &c) == 1 && c != CTRL_G) {
-		if (c == ESC) {
-			if (read_input_byte(fd, &c) == 1 && c != '\\') {
-				pushback_input_byte(c);
-			}
-			break;
-		}
-		overflow = overflow || len >= KG_FRONTEND_OSC_MAX
-		    || !paste_buf_append(&buf, &len, &cap, (char *)&c, 1);
-	}
-	if (overflow) {
+	if (!collect_osc(fd, &buf, &len)) {
 		free(buf);
 		buf = NULL;
+		len = 0;
 	}
+	free(osc_report.data);
 	osc_report.data = buf;
 	osc_report.len = len;
 	osc_report.pending = true;
@@ -1796,6 +1834,9 @@ static void apply_window_size(int rows, int cols)
  * Saves and restores cursor position around the probe. */
 void probe_window_size(void)
 {
+	if (kg_frontend_active()) {
+		return;
+	}
 #ifdef KG_FUZZ
 	win_total_rows = 24;
 	win_total_cols = 80;
@@ -1835,14 +1876,19 @@ restore:
 #endif
 }
 
+/* Seed 24x80 only before the first size arrives: a stray SIGWINCH from a
+ * parent terminal must never reset a resized kg-gui frame back to 24x80. */
+static void frontend_seed_size(void)
+{
+	if (win_total_rows == 0) {
+		apply_window_size(24, 80);
+	}
+}
+
 void update_window_size(void)
 {
 	if (kg_frontend_active()) {
-		/* No ioctl, no cursor report: the layout starts at 24x80 and
-		 * kg-gui's size report (editor_frontend_await_size()) or a
-		 * later resize replaces it.  Called once, from init_editor():
-		 * a resize arrives in band, never as SIGWINCH. */
-		apply_window_size(24, 80);
+		frontend_seed_size();
 		return;
 	}
 #ifdef KG_FUZZ
@@ -1960,4 +2006,5 @@ void editor_frontend_await_size(int fd)
 	 * the first frame and is dropped as bare ESC would be. */
 	(void)parse_escape(fd);
 	(void)take_size_report();
+	(void)take_osc_report();
 }

@@ -55,7 +55,7 @@ struct app {
 	struct vt_grid grid;
 	struct gui_child child;
 	char **args; /* NULL-terminated, forwarded to kg -G */
-	bool child_live, quit_sent, altgr_text;
+	bool child_live, quit_sent, altgr_text, frame_timer;
 	int exit_tries;
 
 	HFONT font, font_bold;
@@ -162,6 +162,9 @@ static void measure_cell(void)
 static void apply_font(void)
 {
 	if (app.font) {
+		/* Deselect before deleting: GDI refuses to delete a font
+		 * still selected into a DC. */
+		SelectObject(app.mem, GetStockObject(SYSTEM_FONT));
 		DeleteObject(app.font);
 		DeleteObject(app.font_bold);
 	}
@@ -343,6 +346,19 @@ static bool open_clipboard(void)
 	return false;
 }
 
+static HGLOBAL finish_block(HGLOBAL mem, wchar_t *dst)
+{
+	if (!dst) {
+		if (mem) {
+			GlobalFree(mem);
+		}
+		return NULL;
+	}
+	*dst = L'\0';
+	GlobalUnlock(mem);
+	return mem;
+}
+
 /* UTF-8 with LF line ends -> UTF-16 with CRLF, malloc'd, in a movable block
  * ready for SetClipboardData. */
 static HGLOBAL clipboard_block(const char *text)
@@ -367,12 +383,8 @@ static HGLOBAL clipboard_block(const char *text)
 		}
 		*dst++ = wide[i];
 	}
-	if (dst) {
-		*dst = L'\0';
-		GlobalUnlock(mem);
-	}
 	free(wide);
-	return mem;
+	return finish_block(mem, dst);
 }
 
 static bool clipboard_set(const char *text)
@@ -502,19 +514,32 @@ static void clipboard_to_kg(void)
 	free(text);
 }
 
+/* Strip ESC bytes from pasted text so clipboard content can never forge
+ * the bracketed-paste end marker (\x1b[201~) and run editor commands. */
+static void send_paste_body(const char *text, size_t len)
+{
+	const char *p = text, *end = text + len;
+
+	while (p < end) {
+		const char *esc = memchr(p, '\x1b', (size_t)(end - p));
+		size_t chunk = esc ? (size_t)(esc - p) : (size_t)(end - p);
+
+		if (chunk > 0) {
+			send_bytes(p, chunk);
+		}
+		p = esc ? esc + 1 : end;
+	}
+}
+
 static void paste_text(void)
 {
 	char *text = clipboard_get();
 	size_t len = text ? strlen(text) : 0;
 
-	if (len > 0 && len <= CLIPBOARD_MAX) {
-		if (app.grid.paste_on) {
-			send_bytes("\x1b[200~", 6);
-		}
-		send_bytes(text, len);
-		if (app.grid.paste_on) {
-			send_bytes("\x1b[201~", 6);
-		}
+	if (app.grid.paste_on && len > 0 && len <= CLIPBOARD_MAX) {
+		send_bytes("\x1b[200~", 6);
+		send_paste_body(text, len);
+		send_bytes("\x1b[201~", 6);
 	}
 	free(text);
 }
@@ -529,6 +554,22 @@ static void set_title(void)
 	free(wide);
 }
 
+static void arm_frame_timer(void)
+{
+	if (!app.frame_timer) {
+		app.frame_timer = true;
+		SetTimer(app.hwnd, TIMER_FRAME, FRAME_TIMEOUT_MS, NULL);
+	}
+}
+
+static void cancel_frame_timer(void)
+{
+	if (app.frame_timer) {
+		app.frame_timer = false;
+		KillTimer(app.hwnd, TIMER_FRAME);
+	}
+}
+
 static void after_feed(void)
 {
 	if (app.grid.title_changed) {
@@ -537,16 +578,16 @@ static void after_feed(void)
 	}
 	clipboard_from_kg();
 	if (app.grid.in_frame) {
-		SetTimer(app.hwnd, TIMER_FRAME, FRAME_TIMEOUT_MS, NULL);
+		arm_frame_timer();
 		return;
 	}
-	KillTimer(app.hwnd, TIMER_FRAME);
+	cancel_frame_timer();
 	render_dirty();
 }
 
 static void stop_child(void)
 {
-	KillTimer(app.hwnd, TIMER_FRAME);
+	cancel_frame_timer();
 	KillTimer(app.hwnd, TIMER_EXIT);
 	app.child_live = false;
 	gui_child_close(&app.child);
@@ -710,11 +751,14 @@ static void default_window_size(int *w, int *h)
 static void on_dpi_changed(WPARAM wp, LPARAM lp)
 {
 	const RECT *r = (const RECT *)lp;
+	RECT cr;
 
 	app.dpi = HIWORD(wp);
 	apply_font();
 	SetWindowPos(app.hwnd, NULL, r->left, r->top, r->right - r->left,
 	    r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+	GetClientRect(app.hwnd, &cr);
+	relayout(cr.right - cr.left, cr.bottom - cr.top);
 }
 
 /* ---- keyboard --------------------------------------------------------- */
@@ -830,6 +874,16 @@ static bool chord_key(WPARAM vk, LPARAM lp, unsigned mods)
 	return true;
 }
 
+static bool win_key_down(void)
+{
+	return key_is_down(VK_LWIN) || key_is_down(VK_RWIN);
+}
+
+static bool is_paste_vk(WPARAM vk, unsigned mods)
+{
+	return vk == 'V' && (mods & GUI_MOD_CTRL) && (mods & GUI_MOD_SHIFT);
+}
+
 /* WM_KEYDOWN / WM_SYSKEYDOWN.  True when handled here; false hands the key
  * to TranslateMessage, which turns plain, shifted, dead and AltGr keys into
  * WM_CHAR text. */
@@ -841,10 +895,11 @@ static bool key_down(WPARAM vk, LPARAM lp)
 	if (is_modifier_vk(vk)) {
 		return true;
 	}
-	if (vk == VK_F4 && (mods & GUI_MOD_ALT)) {
-		return false; /* Alt+F4 closes the window */
+	if (win_key_down() || (vk == VK_F4 && (mods & GUI_MOD_ALT))) {
+		return false; /* OS / Alt+F4 shortcuts */
 	}
-	if (vk == 'V' && (mods & GUI_MOD_CTRL) && (mods & GUI_MOD_SHIFT)) {
+	app.quit_sent = false;
+	if (is_paste_vk(vk, mods)) {
 		paste_text();
 		return true;
 	}
@@ -901,6 +956,12 @@ static uint32_t scalar_of(wchar_t ch)
 	return ch;
 }
 
+static bool char_blocked(unsigned mods)
+{
+	return win_key_down()
+	    || ((mods & (GUI_MOD_CTRL | GUI_MOD_ALT)) && !app.altgr_text);
+}
+
 /* WM_CHAR / WM_SYSCHAR: text.  Control characters are the named keys and
  * chords handled at key-down; text typed with Ctrl or Alt held was sent
  * there too, unless it is an AltGr character. */
@@ -910,13 +971,11 @@ static void on_char(wchar_t ch)
 	uint32_t cp = scalar_of(ch);
 	char out[4];
 
-	if (cp < 0x20 || cp == 0x7f) {
-		return;
-	}
-	if ((mods & (GUI_MOD_CTRL | GUI_MOD_ALT)) && !app.altgr_text) {
+	if (cp < 0x20 || cp == 0x7f || char_blocked(mods)) {
 		return;
 	}
 	app.altgr_text = false;
+	app.quit_sent = false;
 	send_bytes(out, utf8_put(cp, out));
 }
 
@@ -958,13 +1017,11 @@ static void track_pointer(LPARAM lp)
 	app.my = GET_Y_LPARAM(lp);
 }
 
-static void on_button(UINT msg, LPARAM lp)
+static void dispatch_button(bool press, int button)
 {
-	bool press = msg == WM_LBUTTONDOWN || msg == WM_MBUTTONDOWN
-	    || msg == WM_RBUTTONDOWN;
-	int button = button_of(msg);
-
-	track_pointer(lp);
+	if (button < 0) {
+		return;
+	}
 	if (press) {
 		SetFocus(app.hwnd);
 		SetCapture(app.hwnd);
@@ -974,6 +1031,15 @@ static void on_button(UINT msg, LPARAM lp)
 	app.held = press ? button : -1;
 	send_mouse(press ? GUI_MOUSE_PRESS : GUI_MOUSE_RELEASE, button,
 	    current_mods());
+}
+
+static void on_button(UINT msg, LPARAM lp)
+{
+	bool press = msg == WM_LBUTTONDOWN || msg == WM_MBUTTONDOWN
+	    || msg == WM_RBUTTONDOWN;
+
+	track_pointer(lp);
+	dispatch_button(press, button_of(msg));
 }
 
 static void on_motion(LPARAM lp)
@@ -1060,11 +1126,40 @@ static LRESULT on_message_mouse(UINT msg, WPARAM wp, LPARAM lp)
 static void on_timer(WPARAM id)
 {
 	if (id == TIMER_FRAME) {
-		KillTimer(app.hwnd, TIMER_FRAME);
+		cancel_frame_timer();
 		render_dirty();
 	} else if (id == TIMER_EXIT) {
 		recheck_exit();
 	}
+}
+
+static void reset_input_state(void)
+{
+	app.held = -1;
+	app.high_surrogate = 0;
+	app.altgr_text = false;
+}
+
+static void cleanup_resources(void)
+{
+	if (app.mem && app.back) {
+		SelectObject(app.mem, app.back_old);
+		DeleteObject(app.back);
+		app.back = NULL;
+	}
+	if (app.mem) {
+		SelectObject(app.mem, GetStockObject(SYSTEM_FONT));
+		DeleteDC(app.mem);
+		app.mem = NULL;
+	}
+	if (app.font) {
+		DeleteObject(app.font);
+		DeleteObject(app.font_bold);
+		app.font = app.font_bold = NULL;
+	}
+	vt_grid_free(&app.grid);
+	free(app.clip_cache);
+	app.clip_cache = NULL;
 }
 
 static LRESULT on_message_app(UINT msg, WPARAM wp, LPARAM lp)
@@ -1081,6 +1176,10 @@ static LRESULT on_message_app(UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	case WM_SETFOCUS:
 		clipboard_to_kg();
+		return 0;
+	case WM_KILLFOCUS:
+	case WM_CAPTURECHANGED:
+		reset_input_state();
 		return 0;
 	case WM_DPICHANGED:
 		on_dpi_changed(wp, lp);
@@ -1134,6 +1233,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	case WM_DESTROY:
 		stop_child();
+		cleanup_resources();
 		PostQuitMessage(0);
 		return 0;
 	default:
@@ -1323,9 +1423,19 @@ static int run(HINSTANCE inst, int show)
 	return (int)msg.wParam;
 }
 
+static void free_utf8_args(char **args)
+{
+	size_t i;
+
+	for (i = 0; args && args[i]; i++) {
+		free(args[i]);
+	}
+	free(args);
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 {
-	int argc, i;
+	int argc, i, rc;
 	wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 
 	(void)prev;
@@ -1336,12 +1446,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 			break;
 		}
 		if (wcscmp(argv[i], L"-V") == 0) {
+			LocalFree(argv);
 			return print_version();
 		}
 		if (wcscmp(argv[i], L"-h") == 0) {
+			LocalFree(argv);
 			return usage();
 		}
 	}
 	app.args = argv ? utf8_args(argc, argv) : NULL;
-	return run(inst, show);
+	LocalFree(argv);
+	rc = run(inst, show);
+	free_utf8_args(app.args);
+	app.args = NULL;
+	return rc;
 }

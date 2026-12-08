@@ -114,7 +114,8 @@ int kg_mkstemp(char *template_name);
 int kg_rename(const char *oldpath, const char *newpath);
 int kg_fsync(int fd);
 ssize_t kg_getline(char **line, size_t *capacity, FILE *stream);
-void (*kg_signal(int sig, void (*handler)(int)))(int);
+typedef void (*kg_sig_handler)(int);
+kg_sig_handler kg_signal(int sig, kg_sig_handler handler);
 
 #define read kg_read
 #define write kg_write

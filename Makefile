@@ -853,7 +853,7 @@ SCC_COMPLEXITY_PATHS ?= src gui
 # SCC_COMPLEXITY_MAX=...` pair, what pmccabe said -- in the COMMIT
 # MESSAGE.  The history lives in `git log`; this comment describes only
 # what the knobs mean today.
-SCC_COMPLEXITY_MAX ?= 12763
+SCC_COMPLEXITY_MAX ?= 12836
 SCC_FILE_COMPLEXITY_MAX ?= 399
 PMCCABE ?= pmccabe
 PMCCABE_PATHS ?= $(addprefix $(OBJDIR)/,$(SRCS)) $(wildcard $(GUIDIR)/*.c $(GUIDIR)/gtk/*.c $(GUIDIR)/win32/*.c)

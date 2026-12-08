@@ -232,6 +232,12 @@ static void test_resize_in_band(void)
 	vt_grid_row_text(&s.grid, 6, row, sizeof(row));
 	CHECK_SCREEN(&s, strstr(row, "*scratch*") != NULL);
 	CHECK_SCREEN(&s, grid_has(&s, "abc"));
+	/* A stray SIGWINCH or C-l must never reset a resized GUI frame back
+	 * to the 24x80 fallback. */
+	kill(s.child.pid, SIGWINCH);
+	send(&s, "\x0c");
+	vt_grid_row_text(&s.grid, 6, row, sizeof(row));
+	CHECK_SCREEN(&s, strstr(row, "*scratch*") != NULL);
 	/* A resize in the middle of a prompt neither cancels it nor lands in
 	 * the buffer as text. */
 	send(&s, "\x18\x62"); /* C-x b */

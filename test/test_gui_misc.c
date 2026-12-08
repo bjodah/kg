@@ -71,6 +71,11 @@ static void test_pointer(void)
 	CHECK(strcmp(out, "\x1b[<35;1;1M") == 0);
 	gui_mouse_encode(GUI_MOUSE_PRESS, GUI_MOUSE_WHEEL_DOWN, 0, 4, 5, out);
 	CHECK(strcmp(out, "\x1b[<65;4;5M") == 0);
+	/* Truncated output must return 0 rather than a length past the buffer.
+	 */
+	CHECK(gui_mouse_encode(
+		  GUI_MOUSE_PRESS, 1000000000, 0, -1000000000, -1000000000, out)
+	    == 0);
 }
 
 static void test_config(void)
@@ -107,6 +112,13 @@ static void test_config(void)
 	    == -1);
 	CHECK(strstr(err, "unknown setting") != NULL);
 	CHECK(gui_config_parse_line(&c, "no equals", err, sizeof(err)) == -1);
+	CHECK(gui_config_parse_line(&c, "font_size = nan", err, sizeof(err))
+	    == -1);
+	CHECK(
+	    gui_config_parse_line(&c, "background = #0x1234", err, sizeof(err))
+	    == -1);
+	CHECK(gui_config_parse_line(&c, "font = ", err, sizeof(err)) == -1);
+	CHECK(strstr(err, "bad value") != NULL);
 }
 
 static int warnings;
@@ -172,6 +184,7 @@ static void test_child(void)
 	CHECK(gui_child_spawn(&c, path, NULL) == 0);
 	/* 200 KB through a 64 KB pipe and back: the queue and the
 	 * non-blocking reads must carry it without a deadlock. */
+	CHECK(gui_child_write(&c, "", 0) == 0);
 	memset(big, 'z', sizeof(big));
 	CHECK(gui_child_write(&c, big, sizeof(big)) == 0);
 	while (got < sizeof(big) && spins++ < 5000) {
@@ -187,6 +200,8 @@ static void test_child(void)
 		}
 	}
 	CHECK(got == sizeof(big));
+	/* Oversize queue buffer is released once fully flushed. */
+	CHECK(gui_child_flush(&c) == 0 && c.queue_cap == 0);
 	(void)sent;
 	close(c.in_fd);
 	c.in_fd = -1;

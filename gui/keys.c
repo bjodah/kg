@@ -154,11 +154,17 @@ static size_t utf8_encode(uint32_t u, char *out)
 	return 4;
 }
 
+static bool valid_key_scalar(uint32_t u)
+{
+	return u >= 0x20 && u != 0x7f && u <= 0x10FFFF
+	    && !(u >= 0xD800 && u <= 0xDFFF);
+}
+
 static size_t character_key(uint32_t u, unsigned mods, char *out)
 {
 	size_t n = 0;
 
-	if (u < 0x20 || u == 0x7f || u > 0x10FFFF) {
+	if (!valid_key_scalar(u)) {
 		return 0;
 	}
 	if (mods & GUI_MOD_CTRL) {

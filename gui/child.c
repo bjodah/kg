@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,21 +54,29 @@ static int self_exe_path(char *path, size_t size)
 #endif
 }
 
+static bool kg_beside_self(char *out, size_t size)
+{
+	char self[4096];
+	int n;
+
+	if (self_exe_path(self, sizeof(self)) != 0) {
+		return false;
+	}
+	dirname_of(self);
+	n = snprintf(out, size, "%s/kg", self);
+	return n > 0 && (size_t)n < size && access(out, X_OK) == 0;
+}
+
 void gui_child_find_kg(char *out, size_t size)
 {
 	const char *env = getenv("KG_GUI_KG");
-	char self[4096];
 
 	if (env && env[0]) {
 		snprintf(out, size, "%s", env);
 		return;
 	}
-	if (self_exe_path(self, sizeof(self)) == 0) {
-		dirname_of(self);
-		snprintf(out, size, "%s/kg", self);
-		if (access(out, X_OK) == 0) {
-			return;
-		}
+	if (kg_beside_self(out, size)) {
+		return;
 	}
 	snprintf(out, size, "kg");
 }
@@ -118,24 +127,32 @@ static char **build_argv(const char *kg, char *const *args)
 	return argv;
 }
 
+static char **current_environ(void)
+{
+	static char *empty[] = { NULL };
+
+	return environ ? environ : empty;
+}
+
 /* The inherited environment, with TERM supplied when unset so `shell` and
  * `compile` children see a sane one (a desktop launch has none). */
 static char **build_environ(void)
 {
+	char **src = current_environ();
 	size_t n = 0, w = 0;
 	bool has_term = false;
 	char **env;
 
-	while (environ[n]) {
-		has_term |= strncmp(environ[n], "TERM=", 5) == 0;
+	while (src[n]) {
+		has_term |= strncmp(src[n], "TERM=", 5) == 0;
 		n++;
 	}
 	env = calloc(n + 2, sizeof(*env));
 	if (!env) {
 		return NULL;
 	}
-	for (n = 0; environ[n]; n++) {
-		env[w++] = environ[n];
+	for (n = 0; src[n]; n++) {
+		env[w++] = src[n];
 	}
 	if (!has_term) {
 		env[w++] = (char *)"TERM=xterm-256color";
@@ -143,13 +160,25 @@ static char **build_environ(void)
 	return env;
 }
 
+static int dup_stdio(
+    posix_spawn_file_actions_t *fa, int in[2], int out[2], int err[2])
+{
+	return posix_spawn_file_actions_adddup2(fa, in[0], 0)
+	    || posix_spawn_file_actions_adddup2(fa, out[1], 1)
+	    || posix_spawn_file_actions_adddup2(fa, err[1], 2);
+}
+
 static int add_actions(
     posix_spawn_file_actions_t *fa, int in[2], int out[2], int err[2])
 {
-	return posix_spawn_file_actions_init(fa)
-	    || posix_spawn_file_actions_adddup2(fa, in[0], 0)
-	    || posix_spawn_file_actions_adddup2(fa, out[1], 1)
-	    || posix_spawn_file_actions_adddup2(fa, err[1], 2);
+	if (posix_spawn_file_actions_init(fa) != 0) {
+		return -1;
+	}
+	if (dup_stdio(fa, in, out, err) != 0) {
+		posix_spawn_file_actions_destroy(fa);
+		return -1;
+	}
+	return 0;
 }
 
 static int spawn_with(struct gui_child *c, const char *kg, char *const *args,
@@ -168,6 +197,23 @@ static int spawn_with(struct gui_child *c, const char *kg, char *const *args,
 	return rc;
 }
 
+static int make_pipes(int in[2], int out[2], int err[2])
+{
+	if (make_pipe(in) != 0) {
+		return -1;
+	}
+	if (make_pipe(out) != 0) {
+		close_pair(in);
+		return -1;
+	}
+	if (make_pipe(err) != 0) {
+		close_pair(in);
+		close_pair(out);
+		return -1;
+	}
+	return 0;
+}
+
 int gui_child_spawn(struct gui_child *c, const char *kg, char *const *args)
 {
 	int in[2], out[2], err[2], rc;
@@ -175,11 +221,7 @@ int gui_child_spawn(struct gui_child *c, const char *kg, char *const *args)
 	memset(c, 0, sizeof(*c));
 	c->in_fd = c->out_fd = c->err_fd = -1;
 	(void)signal(SIGPIPE, SIG_IGN);
-	if (make_pipe(in) != 0) {
-		return -1;
-	}
-	if (make_pipe(out) != 0 || make_pipe(err) != 0) {
-		close_pair(in);
+	if (make_pipes(in, out, err) != 0) {
 		return -1;
 	}
 	rc = spawn_with(c, kg, args, in, out, err);
@@ -202,22 +244,53 @@ int gui_child_spawn(struct gui_child *c, const char *kg, char *const *args)
 	return 0;
 }
 
+static void queue_compact(struct gui_child *c)
+{
+	if (c->queue_off == c->queue_len) {
+		c->queue_off = c->queue_len = 0;
+		if (c->queue_cap > 65536) {
+			free(c->queue);
+			c->queue = NULL;
+			c->queue_cap = 0;
+		}
+		return;
+	}
+	if (c->queue_off > 0) {
+		size_t left = c->queue_len - c->queue_off;
+
+		memmove(c->queue, c->queue + c->queue_off, left);
+		c->queue_off = 0;
+		c->queue_len = left;
+	}
+}
+
+static size_t next_cap(size_t cur, size_t need)
+{
+	size_t cap = cur ? cur : 4096;
+
+	while (cap < need) {
+		if (cap > SIZE_MAX / 2) {
+			return need;
+		}
+		cap *= 2;
+	}
+	return cap;
+}
+
 static int queue_grow(struct gui_child *c, size_t extra)
 {
 	size_t need, cap;
 	char *grown;
 
-	if (c->queue_off > 0 && c->queue_off == c->queue_len) {
-		c->queue_off = c->queue_len = 0;
+	queue_compact(c);
+	if (extra > SIZE_MAX - c->queue_len) {
+		return -1;
 	}
 	need = c->queue_len + extra;
 	if (need <= c->queue_cap) {
 		return 0;
 	}
-	cap = c->queue_cap ? c->queue_cap : 4096;
-	while (cap < need) {
-		cap *= 2;
-	}
+	cap = next_cap(c->queue_cap, need);
 	grown = realloc(c->queue, cap);
 	if (!grown) {
 		return -1;
@@ -227,11 +300,30 @@ static int queue_grow(struct gui_child *c, size_t extra)
 	return 0;
 }
 
+static void queue_drop(struct gui_child *c)
+{
+	c->queue_off = c->queue_len = 0;
+	queue_compact(c);
+}
+
+static ssize_t write_queued(struct gui_child *c)
+{
+	return c->in_fd < 0 ? -1
+			    : write(c->in_fd, c->queue + c->queue_off,
+				  c->queue_len - c->queue_off);
+}
+
+static void queue_trim_empty(struct gui_child *c)
+{
+	if (c->queue_off == c->queue_len) {
+		queue_compact(c);
+	}
+}
+
 long gui_child_flush(struct gui_child *c)
 {
 	while (c->queue_off < c->queue_len) {
-		ssize_t n = write(c->in_fd, c->queue + c->queue_off,
-		    c->queue_len - c->queue_off);
+		ssize_t n = write_queued(c);
 
 		if (n < 0 && errno == EINTR) {
 			continue;
@@ -240,20 +332,33 @@ long gui_child_flush(struct gui_child *c)
 			break;
 		}
 		if (n <= 0) {
+			queue_drop(c);
 			return -1;
 		}
 		c->queue_off += (size_t)n;
 	}
+	queue_trim_empty(c);
 	return (long)(c->queue_len - c->queue_off);
 }
 
-int gui_child_write(struct gui_child *c, const void *data, size_t n)
+static int queue_append(struct gui_child *c, const void *data, size_t n)
 {
+	if (n == 0) {
+		return 0;
+	}
 	if (queue_grow(c, n) != 0) {
 		return -1;
 	}
 	memcpy(c->queue + c->queue_len, data, n);
 	c->queue_len += n;
+	return 0;
+}
+
+int gui_child_write(struct gui_child *c, const void *data, size_t n)
+{
+	if (queue_append(c, data, n) != 0) {
+		return -1;
+	}
 	(void)gui_child_flush(c);
 	return 0;
 }
